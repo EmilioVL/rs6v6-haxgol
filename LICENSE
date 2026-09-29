@@ -1,3 +1,46 @@
+RS 6v6 HaxGOL Ruleset License (MIT with an attribution condition)
+
+Copyright (c) 2026 EmilioVL (HaxGOL)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+1. The above copyright notice and this permission notice shall be included in
+   all copies or substantial portions of the Software.
+
+2. Attribution in the room. Any Haxball room, public or private, that is run
+   with the Software or with a work based on it must show its players a credit
+   to the original ruleset, at least:
+
+       Reglamento RS 6v6 de HaxGOL — github.com/EmilioVL/rs6v6-haxgol
+
+   either in a chat message sent to each player when they join, or through a
+   chat command available to every player that is announced to them when they
+   join. The credit may be translated, but not shortened, hidden or removed.
+   Modified versions may add their own credits alongside it.
+
+3. This license does not grant permission to use the name "HaxGOL" or its
+   logos, except as required by condition 2. A modified version must not be
+   presented as the official HaxGOL ruleset without the copyright holder's
+   written permission.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------------
+
+Portions of the Software are derived from JJRS (https://github.com/jakjus/jjrs)
+and remain under its original license:
+
 MIT License
 
 Copyright (c) 2024 Jakub Juszko

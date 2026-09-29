@@ -1,28 +1,49 @@
 import HaxballJS from "haxball.js";
-import { addToGame, duringDraft, handlePlayerLeaveOrAFK } from "./src/chooser";
 import { isCommand, handleCommand } from "./src/command";
-import { playerMessage, sendMessage } from "./src/message";
+import { sendMessage } from "./src/message";
 import {
   handleBallOutOfBounds,
   handleBallInPlay,
   clearThrowInBlocks,
+  unlockPenaltyBall,
+  rejectSetPieceKick,
+  coverPenaltyRole,
 } from "./src/out";
-import { checkAllX, rotateBall } from "./src/superpower";
+import { checkAllX, rotateBall, applyDashShot, clearExpiredDashIcons } from "./src/superpower";
 import { handleLastTouch } from "./src/offside";
-import { checkFoul } from "./src/foul";
+import { checkFoul, announceCards, decayFoulAccum, showCardsOnExit } from "./src/foul";
 import * as fs from "fs";
 import { applySlowdown } from "./src/slowdown";
-import initChooser from "./src/chooser";
-import { welcomePlayer } from "./src/welcome";
-import { initDb } from "./src/db";
-import { setBallInvMassAndColor, teamplayBoost } from "./src/teamplayBoost";
 import { applyRotation } from "./src/rotateBall";
-import { afk } from "./src/afk";
-import { initPlayer } from "./src/welcome";
+import {
+  updatePowershot,
+  applyPowershot,
+  syncPowershotBallMass,
+  syncPowershotDrag,
+  clearPowershotDrag,
+} from "./src/powershot";
+import { updateMatchClock } from "./src/matchClock";
+import { ballDamping, penaltyShotClaimBlockMs } from "./src/settings";
+import { notePause, noteUnpause, clearPauseState } from "./src/pause";
 import * as crypto from "node:crypto";
 import config from "./config";
 
-export const version = '1.3.7 (21/12/2025)'
+// Resilience net: in Node ≥15 a single unhandled promise rejection (or uncaught exception) crashes
+// the process and drops every player. Log it with a stack and keep the room alive.
+process.on("unhandledRejection", (reason: unknown) => {
+  console.log(
+    `${new Date().toISOString()} UNHANDLED_REJECTION`,
+    (reason as { stack?: string })?.stack ?? reason,
+  );
+});
+process.on("uncaughtException", (err: unknown) => {
+  console.log(
+    `${new Date().toISOString()} UNCAUGHT_EXCEPTION`,
+    (err as { stack?: string })?.stack ?? err,
+  );
+});
+
+export const version = "1.0.0";
 
 export interface lastTouch {
   byPlayer: PlayerAugmented;
@@ -36,19 +57,36 @@ export interface previousTouch {
   y: number;
 }
 export interface holdPlayer {
-  // used to save player data in memory for each game to handle him
-  // returning to game and stats
+  // used to save player data in memory for each game to handle him returning to the game
   id: number;
   auth: string;
+  name?: string; // for the reconnect match: auth can be null/blank, so we fall back to name
   team: TeamID;
+  // Foul/card state captured when a player leaves mid-game, so a reconnect within the
+  // SAME game restores their ACTUAL state — a clean leaver returns clean, a sent-off (red)
+  // player stays sent off (anti-abuse).
+  foulsMeter?: number;
+  cardsAnnounced?: number;
+  foulAccum?: number;
 }
+
+// A player's reconnect identity for holdPlayers: prefer a real (non-blank) Haxball auth, but
+// fall back to name — players with a null/blank auth would otherwise miss the lookup and a
+// red-carded player could return clean.
+export const sameHoldIdentity = (
+  h: { auth?: string; name?: string },
+  p: { auth?: string; name?: string },
+) =>
+  (!!p.auth && h.auth === p.auth) ||
+  (!!p.name && h.name === p.name);
 
 export class PlayerAugmented {
   id: number;
   name: string;
   auth: string; // so that it doesn't disappear
-  foulsMeter: number; // can be a decimal. over 1.0 => yellow card, over 2.0 => red card
-  cardsAnnounced: number; // same as foulsMeter
+  foulsMeter: number; // pending-card RATCHET: >= 1.5 => yellow pending, >= 2 => red pending. Only ever raised (see foul.ts), never decays.
+  cardsAnnounced: number; // the foulsMeter level already SHOWN by announceCards (so a card is announced once).
+  foulAccum: number; // persistent booking meter, 0 → redThreshold. Crossing yellowThreshold books a yellow, redThreshold a red. Decays over the match (decayFoulAccum); does NOT reset on a yellow.
   sliding: boolean;
   conn: string;
   activation: number;
@@ -58,9 +96,16 @@ export class PlayerAugmented {
   cooldownUntil: number;
   fouledAt: { x: number; y: number };
   canCallFoulUntil: number;
-  afk: boolean;
-  afkCounter: number;
-  elo: number;
+  powershotActive: boolean;
+  ballContactStart: number;
+  slideUsed: boolean;
+  slidePlayedBall: boolean; // set true when this slide plays the ball — the rest of that slide can't foul (you played the ball first). Latched from a touch (handleBallTouch), a kick (onPlayerBallKick, whose range is wider than the touching radius), and checkFoul's own on-the-ball / struck-this-tick tests (src/foulGeometry.ts). Reset at each dash start (slide()).
+  slidePrevVel: { x: number; y: number } | null; // the slider's velocity from the PREVIOUS tick. Haxball resolves a collision BEFORE onGameTick fires, so this tick's velocity is already post-impact (a head-on hit is slowed/reversed) — fouls are judged on this pre-contact sample instead. Seeded with the dash launch velocity in slide().
+  avatarToken: number; // bumped on each timed/goal avatar set, so a stale auto-revert timer never clears a newer avatar (see setTimedAvatar)
+  dashAvatarToken: number; // avatarToken value at the last 👟 dash-avatar set — transient dash clears only fire if still current (so they can't wipe a card/injury)
+  dashIconUntil: number; // when the 👟 should be cleared (= the post-slide recovery end, i.e. when normal movement returns — NOT the full dash cooldown). Reverted by the per-tick clearExpiredDashIcons sweep.
+  injuryAvatarToken: number; // avatarToken value at the last 🩹/❌ injury-avatar set — applySlowdown clears only if still current
+  injuryAvatar: string; // the current injury emoji (🩹/❌) so a transient avatar (goal/card/dash) can REVERT to it while the player is still hurt, instead of clearing to blank. "" = no injury.
   constructor(p: PlayerObject & Partial<PlayerAugmented>) {
     this.id = p.id;
     this.name = p.name;
@@ -69,6 +114,7 @@ export class PlayerAugmented {
     this.team = p.team;
     this.foulsMeter = p.foulsMeter || 0;
     this.cardsAnnounced = p.cardsAnnounced || 0;
+    this.foulAccum = p.foulAccum || 0;
     this.activation = 0;
     this.sliding = false;
     this.slowdown = p.slowdown || 0;
@@ -76,9 +122,16 @@ export class PlayerAugmented {
     this.cooldownUntil = p.cooldownUntil || 0;
     this.canCallFoulUntil = 0;
     this.fouledAt = { x: 0, y: 0 };
-    this.afk = false;
-    this.afkCounter = 0;
-    this.elo = 1200;
+    this.powershotActive = false;
+    this.ballContactStart = 0;
+    this.slideUsed = false;
+    this.slidePlayedBall = false;
+    this.slidePrevVel = null;
+    this.avatarToken = 0;
+    this.dashAvatarToken = 0;
+    this.dashIconUntil = 0;
+    this.injuryAvatarToken = 0;
+    this.injuryAvatar = "";
   }
   get position() {
     return room.getPlayer(this.id).position;
@@ -90,16 +143,70 @@ export class Game {
   id: number;
   inPlay: boolean;
   animation: boolean;
+  stopped: boolean; // set true in onGameStop so stale out-animations from this game self-cancel
   eventCounter: number;
   lastTouch: lastTouch | null;
   previousTouch: previousTouch | null;
-  lastKick: PlayerObject | null;
   ballRotation: { x: number; y: number; power: number };
   positionsDuringPass: PlayerObject[];
   skipOffsideCheck: boolean;
   holdPlayers: holdPlayer[];
   rotateNextKick: boolean;
-  boostCount: number;
+  // The ball disc currently carries the raised powershot invMass (someone holds a
+  // charged powershot). Owned by syncPowershotBallMass / applyPowershot (src/powershot.ts).
+  powershotBallBoosted: boolean;
+  // True while a struck powershot is flying with the extra drag applied to the ball (see
+  // powershot.dragDamping). Owned by applyPowershot / syncPowershotDrag / clearPowershotDrag.
+  powershotDragActive: boolean;
+  // The live corner/free kick. `takerId` is the first player to touch the ball after it's placed
+  // (the taker); the marker is cleared the moment a second distinct player touches or any other
+  // restart happens. A pending free kick can only be overridden by a PENALTY claim (superpower.ts).
+  lastSetPiece: { type: "corner" | "freeKick"; team: 1 | 2; takerId: number | null } | null;
+  ballPrev: { x: number; y: number; vx: number; vy: number } | null; // previous tick's ball state (incoming trajectory for the foul and powershot logic)
+  // Match clock (managed by updateMatchClock in src/matchClock.ts):
+  outOfPlaySec: number; // seconds the ball was out of play during regular time (→ added time)
+  lastClockSec: number | null; // previous tick's getScores().time, to accumulate outOfPlaySec
+  matchPhase: "regular" | "added" | "ending"; // regular time → added time → waiting for a break to end
+  addedTimeSec: number; // computed once at the regular→added transition
+  concluding: boolean; // set when the match is being wrapped up, to prevent double-conclude
+  lastBallX: number | null; // previous ball x, for halfway-line-crossing detection in the ending phase
+  // Match-end "last play" rule: the team about to take a pending throw-in / corner /
+  // free kick / penalty (null for a goal kick or open play). If the ending phase hits
+  // while a LOSING or DRAWING team has one pending, we let them play it out first.
+  awaitingKickTeam: 1 | 2 | null;
+  // WHO IS ENTITLED TO TAKE the pending restart, plus the ball's spot. Haxball's `kick`
+  // collision flag is GLOBAL — any player in range can kick a disc that carries it — so
+  // barriers and the invMass freeze only keep opponents away PHYSICALLY; nothing stopped the
+  // team that put the ball out from kicking the restart themselves. rejectSetPieceKick
+  // (src/out.ts, from onPlayerBallKick) uses this to put the ball back. Distinct from
+  // awaitingKickTeam, which is the LAST-PLAY rule and is deliberately null for a goal kick.
+  // Cleared when the restart is taken, at kickoff, and when a corner / free kick's countdown
+  // expires (its force field drops, so play may resume normally).
+  setPieceFor: { team: 1 | 2; x: number; y: number; warned?: boolean } | null;
+  // Ending-phase grant state: "granted" = we let a losing/drawing team's pending set
+  // piece be taken; "live" = they took it and the play is on (end at its next stoppage).
+  finalPlayState: "none" | "granted" | "live";
+  // Penalty ball lock (src/out.ts lockPenaltyBall): non-null while a penalty ball is placed —
+  // it holds the spot and marks the ball as made nearly immovable (heavy) + solid, so the taker
+  // is stopped by it and can't shove it. onPlayerBallKick → unlockPenaltyBall ejects it (reading
+  // the spot for the shot direction) and clears this.
+  penaltyPin: { x: number; y: number } | null;
+  // The in-match penalty's two protagonists (set in penalty(), cleared by unlockPenaltyBall). If either
+  // leaves before the kick, the role passes to the nearest team-mate (out.ts coverPenaltyRole).
+  penaltyRoles: { takerId: number | null; keeperId: number | null } | null;
+  // A penalty has just been STRUCK and the shot hasn't resolved: until this moment (epoch ms) a foul
+  // claim is HELD rather than acted on, so nothing can interrupt the shot (src/superpower.ts). Set in
+  // onPlayerBallKick, cleared by the goal it produces.
+  penaltyShotUntil: number;
+  // Player ids currently showing a goal-scored avatar (⚽ scorer / 🅰️ assister / ❗ own-goaler),
+  // set in onTeamGoal and cleared at the next kickoff (onPositionsReset).
+  goalAvatarIds: number[];
+  // The pending OUT-of-play restart, when one is being set up: a throw-in / corner / goal-kick.
+  // Used by the foul-claim override (superpower.ts) to know a correctly-called foul may CANCEL
+  // this restart — as opposed to a post-goal kickoff (never cancellable). Cleared on kick
+  // (handleBallInPlay), at kickoff (onPositionsReset), and when a foul free kick / penalty
+  // supersedes it.
+  outSetPiece: "throwIn" | "corner" | "goalKick" | null;
 
   constructor() {
     gameId += 1;
@@ -108,17 +215,42 @@ export class Game {
     this.inPlay = true;
     this.lastTouch = null;
     this.previousTouch = null;
-    this.lastKick = null;
     this.animation = false;
+    this.stopped = false;
     this.ballRotation = { x: 0, y: 0, power: 0 };
     this.positionsDuringPass = [];
     this.skipOffsideCheck = false;
-    this.holdPlayers = JSON.parse(JSON.stringify(players.map(p => { return { id: p.id, auth: p.auth, team: p.team }})))
+    this.holdPlayers = players.map((p) => ({ id: p.id, auth: p.auth, name: p.name, team: p.team }));
     this.rotateNextKick = false;
-    this.boostCount = 0;
+    this.powershotBallBoosted = false;
+    this.powershotDragActive = false;
+    this.lastSetPiece = null;
+    this.ballPrev = null;
+    this.outOfPlaySec = 0;
+    this.lastClockSec = null;
+    this.matchPhase = "regular";
+    this.addedTimeSec = 0;
+    this.concluding = false;
+    this.lastBallX = null;
+    this.awaitingKickTeam = null;
+    this.setPieceFor = null;
+    this.finalPlayState = "none";
+    this.penaltyPin = null;
+    this.penaltyRoles = null;
+    this.penaltyShotUntil = 0;
+    this.goalAvatarIds = [];
+    this.outSetPiece = null;
   }
   rotateBall() {
     rotateBall(this);
+  }
+  // Snapshot the ball state at the end of each tick so the next tick can read the
+  // pre-collision (incoming) trajectory.
+  captureBallState() {
+    const b = room.getDiscProperties(0);
+    if (b) {
+      this.ballPrev = { x: b.x, y: b.y, vx: b.xspeed, vy: b.yspeed };
+    }
   }
   handleBallTouch() {
     const ball = room.getDiscProperties(0);
@@ -131,23 +263,19 @@ export class Game {
         continue;
       }
       const dist = Math.sqrt((prop.x - ball.x) ** 2 + (prop.y - ball.y) ** 2);
-      const isTouching = dist < prop.radius + ball.radius + 0.1;
+      const contactDist = prop.radius + ball.radius;
+      const isTouching = dist < contactDist + 0.1;
       if (isTouching) {
         const pAug = toAug(p);
+        if (pAug.sliding) pAug.slidePlayedBall = true; // played the ball this slide → rest of the slide can't foul (checkFoul)
+        clearPowershotDrag(this); // someone's playing the ball now — the struck shot is over
         pAug.sliding = false;
         handleLastTouch(this, pAug);
-      }
-
-      // Used for cancelling teamplay. I dont want to enemy
-      // team to be able to hit boosted ball when intercepting
-      // strength
-      if ((this.lastKick?.team == p.team) || !this.inPlay) { continue }
-      const distPredicted = Math.sqrt(((prop.x+prop.xspeed*2) - (ball.x+ball.xspeed*2)) ** 2 + ((prop.y+prop.yspeed*2) - (ball.y+ball.yspeed*2)) ** 2);
-      const isAlmostTouching = distPredicted < prop.radius + ball.radius + 5;
-      if (isAlmostTouching) {
-        this.boostCount = 0;
-        this.lastKick = null;
-        setBallInvMassAndColor(this);
+        updatePowershot(this, pAug, dist, contactDist);
+      } else if (p.team != 0) {
+        // Not touching, but still pass the distance so a charge within the grace
+        // zone survives instead of cancelling on the first gap.
+        updatePowershot(this, toAug(p), dist, contactDist);
       }
     }
   }
@@ -172,44 +300,168 @@ export let players: PlayerAugmented[] = [];
 export let toAug = (p: PlayerObject) => {
   const found = players.find((pp) => pp.id == p.id);
   if (!found) {
-    throw(`Lookup for player with id ${p.id} failed. Player is not in the players array: ${JSON.stringify(players)}`);
+    throw new Error(
+      `toAug: player id ${p.id} ("${p.name}") not in players[${players.length}] — left/joined mid-op`,
+    );
   }
   return found;
 };
 export let room: RoomObject;
 export let game: Game | null;
-export let db: any;
+
+// Spawn a lone player next to the ball at centre instead of behind their goal. Applied as a
+// one-shot on a game tick (not synchronously at join), because Haxball's setPlayerTeam teleports
+// the player to the kickoff spot on the next frame — which would override an immediate reposition.
+let centerLonePending = false;
+const centerLoneNow = () => {
+  centerLonePending = false;
+  if (!game) return;
+  const onPitch = room
+    .getPlayerList()
+    .filter((p) => p.team === 1 || p.team === 2);
+  if (onPitch.length !== 1) return; // only when a single player is on the pitch
+  const p = onPitch[0];
+  const ball = room.getBallPosition();
+  const dir = p.team === 1 ? -1 : 1; // just behind the ball, on their own side
+  room.setPlayerDiscProperties(p.id, {
+    x: (ball?.x ?? 0) + dir * 40,
+    y: ball?.y ?? 0,
+    xspeed: 0,
+    yspeed: 0,
+  });
+};
+// The injury (🩹/❌) is the "base" avatar: a transient one (goal/card/dash) OVERLAYS it and,
+// when it clears, reverts HERE instead of blanking — so an injured player keeps their injury
+// icon after a kickoff, a dash, or a booked-card revert. Re-owns the injury token so its own
+// eventual expiry clear (applySlowdown) still matches. No injury ⇒ clear to blank.
+export const revertToBaseAvatar = (p: PlayerAugmented) => {
+  if (p.injuryAvatar && p.slowdown && Date.now() < p.slowdownUntil) {
+    p.injuryAvatarToken = ++p.avatarToken;
+    room.setPlayerAvatar(p.id, p.injuryAvatar);
+  } else {
+    room.setPlayerAvatar(p.id, null);
+  }
+};
+// Set an avatar and auto-revert it after `ms`, UNLESS a newer timed/goal avatar replaced it
+// meanwhile. Each set bumps the player's avatarToken and the revert only fires if the token
+// still matches — so a later avatar (another card, a goal ⚽) isn't wiped early. Reverts to the
+// base (injury) avatar, not blank. Used for the yellow-card avatar.
+export const setTimedAvatar = (p: PlayerAugmented, avatar: string, ms: number) => {
+  room.setPlayerAvatar(p.id, avatar);
+  const token = ++p.avatarToken;
+  setTimeout(() => {
+    if (p.avatarToken === token) revertToBaseAvatar(p);
+  }, ms);
+};
+
+// Goal-scored avatar (⚽ scorer / 🅰️ assister / ❗ own-goaler): set right after the goal and
+// cleared at the next kickoff (onPositionsReset clears game.goalAvatarIds). Bumps avatarToken
+// so a stale card timer can't wipe it, and records the id so kickoff clears exactly these.
+const setGoalAvatar = (g: Game, pid: number | null | undefined, emoji: string) => {
+  if (pid == null) return;
+  const pa = players.find((x) => x.id === pid);
+  if (!pa) return;
+  pa.avatarToken++;
+  room.setPlayerAvatar(pid, emoji);
+  g.goalAvatarIds.push(pid);
+};
+
 export let adminPass: string = crypto.randomBytes(6).toString("hex");
 
-const roomBuilder = async () => {
-  const HBInit = await HaxballJS()
-  const args: RoomConfigObject = { ...config, noPlayer: true }
-  room = HBInit(args);
-  db = await initDb();
+// The Haxball token is kept OUT of the tracked config: it's read from token.txt (one line,
+// gitignored), falling back to the HAXBALL_TOKEN env var.
+const readToken = (): string => {
+  let token = "";
+  try {
+    token = fs.readFileSync("./token.txt", "utf8").trim();
+  } catch (e) {
+    // missing — fall through to the env var
+  }
+  if (!token) token = (process.env.HAXBALL_TOKEN ?? "").trim();
+  if (!token) {
+    console.log(
+      `[TOKEN] Falta el token. Pegá el token de https://www.haxball.com/headlesstoken en "token.txt" (una sola línea) o exportá HAXBALL_TOKEN.`,
+    );
+    process.exit(1);
+  }
+  return token;
+};
+
+// Put a joining player in the players list, restoring the foul/card state they left with if
+// they reconnect into the SAME game: a clean leaver comes back clean, a sent-off one stays out.
+const initPlayer = (p: PlayerObject) => {
+  let newPlayer = new PlayerAugmented(p);
+  if (game) {
+    const found = game.holdPlayers.find((pp) => sameHoldIdentity(pp, p));
+    if (found) {
+      newPlayer = new PlayerAugmented({
+        ...p,
+        foulsMeter: found.foulsMeter ?? 0,
+        cardsAnnounced: found.cardsAnnounced ?? 0,
+        foulAccum: found.foulAccum ?? 0,
+      });
+      found.id = p.id;
+    } else {
+      game.holdPlayers.push({ id: p.id, auth: p.auth, name: p.name, team: 0 });
+    }
+  }
+  players.push(newPlayer);
+};
+
+export const loadStadium = () => {
   const rsStadium = fs.readFileSync("./maps/rs5.hbs", {
     encoding: "utf8",
     flag: "r",
   });
   room.setCustomStadium(rsStadium);
-  room.setTimeLimit(5);
-  room.setScoreLimit(3);
-  room.setTeamsLock(true);
-  if (process.env.DEBUG) {
-    room.setScoreLimit(1);
-    room.setTimeLimit(1);
-  }
-  room.startGame();
+};
+
+const roomBuilder = async () => {
+  const HBInit = await HaxballJS();
+  room = HBInit({
+    roomName: config.roomName,
+    maxPlayers: config.maxPlayers,
+    public: config.public,
+    password: config.password || undefined,
+    geo: config.geo,
+    token: readToken(),
+    noPlayer: true,
+  });
+  loadStadium();
+  // The match clock is managed in code (src/matchClock.ts) — regular time + added time. Disable
+  // Haxball's built-in time/score limits so it never auto-ends or goes to golden-goal overtime.
+  room.setTimeLimit(0);
+  room.setScoreLimit(0);
 
   let i = 0;
-  
+
   room.onTeamGoal = (team) => {
-    if (game?.lastTouch?.byPlayer.team === team) {
-      sendMessage(`Goal! Player ${game?.lastTouch?.byPlayer.name} scored! 🥅`);
-      if (game?.previousTouch?.byPlayer.id !== game?.lastTouch?.byPlayer.id && game?.previousTouch?.byPlayer.team === game?.lastTouch?.byPlayer.team) {
-        sendMessage(`Assist by ${game?.previousTouch?.byPlayer.name}! 🎯`);
-      }
+    if (!game) return;
+    game.inPlay = false;
+    game.animation = true;
+    game.ballRotation.power = 0;
+    game.positionsDuringPass = [];
+    players.forEach((p) => (p.canCallFoulUntil = 0));
+    game.eventCounter += 1;
+    game.penaltyShotUntil = 0; // a goal resolves the shot: claims are live again
+    // A goal is a stoppage: show any card a foul earned during open play (announceCards
+    // otherwise only fires on a ball-out or a claimed foul's free kick).
+    announceCards(game);
+    game.lastSetPiece = null;
+    const lastP = game.lastTouch?.byPlayer ?? null;
+    const prevP = game.previousTouch?.byPlayer ?? null;
+    const ownGoal = !!lastP && lastP.team !== team;
+    if (!lastP) return;
+    // Goal-scored avatars, shown until the next kickoff (cleared in onPositionsReset):
+    // ⚽ for the scorer, 🅰️ for the assister, ❗ for an own-goaler.
+    if (ownGoal) {
+      sendMessage(`⚽ Gol en contra de ${lastP.name}.`);
+      setGoalAvatar(game, lastP.id, "❗");
     } else {
-      sendMessage(`Own goal by ${game?.lastTouch?.byPlayer.name}! 😱`);
+      const assisted = !!prevP && prevP.id !== lastP.id && prevP.team === team;
+      sendMessage(`⚽ ¡Gol de ${lastP.name}!${assisted ? ` Asistencia de ${prevP!.name}.` : ""}`);
+      setGoalAvatar(game, lastP.id, "⚽");
+      if (assisted) setGoalAvatar(game, prevP!.id, "🅰️");
     }
   };
 
@@ -219,7 +471,17 @@ const roomBuilder = async () => {
     }
     try {
       i++;
+      if (centerLonePending) centerLoneNow();
+      // Foul detection runs EVERY tick (not in the 7-tick batch): a slide moves at
+      // ~3.4× speed and crosses a victim's overlap zone in ~2-3 ticks, so sampling only
+      // every 7 ticks missed fast dash-throughs ("dashed but not fouled"). It runs BEFORE
+      // handleBallTouch so a slider that hasn't played the ball is still `sliding` when a
+      // player-first collision is evaluated; handleBallTouch then clears `sliding` / sets
+      // slidePlayedBall on a genuine ball touch. handleSlide clears `sliding` on a foul.
+      game.checkFoul();
       game.handleBallTouch();
+      syncPowershotBallMass(game); // same tick as charge transitions (handleBallTouch)
+      syncPowershotDrag(game); // end a struck powershot's extra drag once the shot is spent
       if (i > 6) {
         if (game.inPlay) {
           game.handleBallOutOfBounds();
@@ -228,89 +490,98 @@ const roomBuilder = async () => {
           game.handleBallInPlay();
         }
         game.applySlowdown();
-        afk.onTick();
+        decayFoulAccum(); // bleed off booking accumulation over the match
+        clearExpiredDashIcons(); // revert the 👟 once the post-slide recovery ends (normal movement returns)
         game.checkAllX();
-        game.checkFoul();
         i = 0;
       }
+      game.captureBallState(); // after touch handling; becomes next tick's "incoming"
+      updateMatchClock(game); // last, since it may end the match
     } catch (e) {
       console.log("Error:", e);
     }
   };
 
-  room.onPlayerActivity = (p) => {
-    afk.onActivity(p);
-  };
-
-  room.onPlayerJoin = async (p) => {
-    if (!p.auth) {
-      room.kickPlayer(p.id, "Your auth key is invalid. Change at haxball.com/playerauth", false);
-      return
-    }
-    if (process.env.DEBUG) {
+  room.onPlayerJoin = (p) => {
+    initPlayer(p);
+    room.setPlayerAvatar(p.id, null);
+    // The credit below is required by the license (LICENSE, condition 2) — keep it in any version you host.
+    sendMessage(
+      `👋 Bienvenido, ${p.name}. Reglamento RS 6v6 de HaxGOL — github.com/EmilioVL/rs6v6-haxgol · !help para ver los comandos.`,
+      p,
+    );
+    // A practice room needs somebody to move teams and start matches: with autoAdmin on, a
+    // player joining a room with no admin in it gets admin.
+    if (config.autoAdmin && !room.getPlayerList().some((pp) => pp.admin)) {
       room.setPlayerAdmin(p.id, true);
-    } else {
-      if (players.map((p) => p.auth).includes(p.auth)) {
-        room.kickPlayer(p.id, "You are already on the server.", false);
-        return
-      }
     }
-    welcomePlayer(room, p);
-    room.setPlayerAvatar(p.id, "");
-    await initPlayer(p);
-    addToGame(room, p);
+    if (room.getPlayerList().length === 1) {
+      centerLonePending = true;
+    }
   };
 
-  room.onPlayerLeave = async (p) => {
-    players = players.filter((pp) => p.id != pp.id);
-    await handlePlayerLeaveOrAFK();
-    if (players.filter((p) => !p.afk).length < 1) {
-      if (game) {
-        game.eventCounter += 1
+  room.onPlayerLeave = (p) => {
+    const leaver = players.find((pp) => pp.id === p.id);
+    // A card still to be shown is shown NOW (foul.ts showCardsOnExit).
+    if (leaver) showCardsOnExit(game, leaver, true);
+    // Remember this player's foul/card state so a reconnect in the same game restores
+    // it (a clean leaver returns clean; a red-carded one stays out — see initPlayer).
+    if (game && leaver) {
+      const hold = game.holdPlayers.find((h) => sameHoldIdentity(h, p));
+      if (hold) {
+        hold.foulsMeter = leaver.foulsMeter;
+        hold.cardsAnnounced = leaver.cardsAnnounced;
+        hold.foulAccum = leaver.foulAccum;
       }
-      room.stopGame();
-      room.startGame();
+      // The penalty taker or keeper left before the kick: the nearest team-mate takes the role.
+      if (leaver.team === 1 || leaver.team === 2) coverPenaltyRole(game, leaver.id, leaver.team);
+    }
+    players = players.filter((pp) => p.id != pp.id);
+    if (config.autoAdmin && players.length > 0 && !room.getPlayerList().some((pp) => pp.admin && pp.id !== p.id)) {
+      room.setPlayerAdmin(players[0].id, true);
     }
   };
 
   room.onPlayerChat = (p, msg) => {
-    const pp = toAug(p);
-    if (process.env.DEBUG) {
-      if (msg == "a") {
-        room.setPlayerDiscProperties(p.id, { x: -10 });
-      }
-    }
-    if (msg == "!debug") {
-      console.log(game);
-      return false;
-    }
-
     if (isCommand(msg)) {
-      handleCommand(pp, msg);
+      handleCommand(toAug(p), msg);
       return false;
     }
-
-    playerMessage(pp, msg);
-    return false;
+    return true;
   };
 
   room.onGameStart = (_) => {
     players.forEach((p) => {
-      p.slowdownUntil = 0;
       p.foulsMeter = 0;
       p.cardsAnnounced = 0;
+      p.foulAccum = 0;
       p.activation = 0;
       p.sliding = false;
       p.slowdown = 0;
       p.slowdownUntil = 0;
       p.cooldownUntil = 0;
       p.canCallFoulUntil = 0;
+      p.powershotActive = false;
+      p.ballContactStart = 0;
+      p.slideUsed = false;
+      p.dashIconUntil = 0;
+      p.injuryAvatar = "";
     });
-    if (!duringDraft) {
-      game = new Game();
-    }
+    // A pause cannot outlive the match it was made in (src/pause.ts).
+    clearPauseState();
+    game = new Game();
     clearThrowInBlocks();
-    room.getPlayerList().forEach((p) => room.setPlayerAvatar(p.id, ""));
+    // A match ending mid-flight (while a powershot was travelling) nulls the Game that owned
+    // powershotDragActive, so nothing would restore the ball's damping and the NEXT match would
+    // silently run on the draggy value. The disc survives matches; reset it here.
+    room.setDiscProperties(0, { damping: ballDamping });
+    room.getPlayerList().forEach((p) => room.setPlayerAvatar(p.id, null));
+    if (
+      room.getPlayerList().filter((p) => p.team === 1 || p.team === 2).length ===
+      1
+    ) {
+      centerLonePending = true;
+    }
   };
 
   room.onPositionsReset = () => {
@@ -324,41 +595,103 @@ const roomBuilder = async () => {
         ygravity: 0,
       }); // without this, there was one tick where the ball's gravity was applied, and the ball has moved after positions reset.
       game.ballRotation = { x: 0, y: 0, power: 0 };
+      game.awaitingKickTeam = null; // kickoff — no pending set piece
+      game.setPieceFor = null; // ...so nobody is "entitled" any more: a kickoff is kickable normally
+      game.outSetPiece = null; // a kickoff is NOT a cancellable out-of-play restart
+      // The goal-scored avatars (⚽/🅰️/❗) belong to the goal just celebrated — clear them
+      // now that the new kickoff is set. A still-injured scorer/assister reverts to their
+      // injury icon (🩹/❌) rather than blank, so the injury holds through the kickoff.
+      game.goalAvatarIds.forEach((id) => {
+        const pa = players.find((x) => x.id === id);
+        if (pa) revertToBaseAvatar(pa);
+        else room.setPlayerAvatar(id, null);
+      });
+      game.goalAvatarIds = [];
     }
   };
 
   room.onGameStop = (_) => {
+    clearPauseState(); // see onGameStart — a pause never outlives its match
     if (game) {
+      game.stopped = true; // cancel any in-flight out-animations from this game
       game = null;
     }
   };
 
+  // Who paused? Haxball passes the player when a HUMAN clicked pause, and null when the script
+  // did it. The out-of-play sequence pulses pause/unpause to force a client re-sync, and it has
+  // sleep windows before that pulse — so without this, an admin pausing while the ball is going
+  // out would have their pause lifted a moment later by the script. See src/pause.ts.
+  room.onGamePause = (byPlayer: { name: string } | null) => {
+    notePause(byPlayer ?? null);
+  };
+  room.onGameUnpause = (byPlayer: { name: string } | null) => {
+    noteUnpause(byPlayer ?? null);
+  };
+
   room.onPlayerTeamChange = (p) => {
-    if (process.env.DEBUG) {
-      //room.setPlayerDiscProperties(p.id, {x: -10, y: 0})
-    }
     toAug(p).team = p.team;
   };
 
   room.onPlayerBallKick = (p) => {
+    // FIRST: a pending throw-in / corner / goal kick / free kick belongs to ONE team, and
+    // Haxball's kick flag is global — so the side that conceded it could kick the restart
+    // themselves (they're standing right where the ball is placed). Put the ball back and drop
+    // the kick entirely: nothing below should treat a rejected kick as having played the ball.
+    if (game && rejectSetPieceKick(game, p)) return;
+    // Was this the taking of an in-match penalty? The pen ball is locked (penaltyPin) until the
+    // taker's kick ejects it — capture it BEFORE unlockPenaltyBall clears the pin.
+    const wasPenalty = !!game?.penaltyPin;
+    // The taker kicked a locked (heavy) penalty ball → eject it manually from the kicker so
+    // it flies (a kick barely moves a heavy ball). No-op when nothing is locked.
+    if (game) unlockPenaltyBall(game, p);
     if (game) {
       const pp = toAug(p);
-      teamplayBoost(game, p);
-      applyRotation(game, p);
+      // Kicking the ball is unambiguous evidence of having played it, so it exempts the rest of a
+      // dash exactly like a touch does (src/foul.ts checkFoul). handleBallTouch alone could miss
+      // this: Haxball's kicking range is wider than the discs' touching radius, so a dash that
+      // kicks the ball away and then collides with an opponent had no touch recorded at all and
+      // read as a clean man-first foul. Set unconditionally — `slide()` resets the flag at the
+      // start of every dash, so a kick made while not dashing has nothing to leak into.
+      pp.slidePlayedBall = true;
+      if (wasPenalty && (p.team === 1 || p.team === 2)) {
+        // The shot is on its way: foul claims are held until it resolves, so a claim can't stop
+        // the ball mid-flight and turn the penalty into a free kick (src/superpower.ts).
+        game.penaltyShotUntil = Date.now() + penaltyShotClaimBlockMs;
+      }
+      applyPowershot(game, pp);
+      if (wasPenalty) {
+        // An in-match penalty is a STRAIGHT shot: unlockPenaltyBall already ejected it at a fixed
+        // speed along the taker's approach, with zero gravity. The curve would come from the taker's
+        // velocity, sqrt-scaled and ×11 on this set-piece ball — so even the leftover drift of a
+        // "standing still" taker bent the shot in a direction nobody chose. No dash-shot boost
+        // either, for the same reason. Clear the quick-ball flag here, since applyRotation (which
+        // normally does) doesn't run.
+        game.rotateNextKick = false;
+        game.ballRotation = { x: 0, y: 0, power: 0 };
+      } else {
+        applyRotation(game, p);
+        // Dash shot: excess speed over a normal run transfers to the shot (power + curve).
+        // Must run after applyRotation (fresh ballRotation, ball carries the kick impulse).
+        applyDashShot(game, pp);
+      }
       handleLastTouch(game, pp);
       if (pp.activation > 20) {
         pp.activation = 0;
-        room.setPlayerAvatar(p.id, "");
+        // Clear the dash 👟 avatar on the kick — but ONLY if it's still the current avatar.
+        // A card (🟨) or injury (🩹/❌) set afterwards bumps avatarToken past dashAvatarToken,
+        // so this doesn't wipe a live card.
+        if (pp.avatarToken === pp.dashAvatarToken) {
+          room.setPlayerAvatar(p.id, null);
+        }
       }
     }
   };
 
   room.onRoomLink = (url) => {
     console.log(`Room link: ${url}`);
-    console.log(`Admin Password: ${adminPass}`);
+    console.log(`Admin password (!admin <password>): ${adminPass}`);
   };
-
-  initChooser(room); // must be called at the end
 };
 
-roomBuilder()
+roomBuilder();

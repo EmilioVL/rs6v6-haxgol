@@ -1,4 +1,5 @@
 import { room, Game } from "..";
+import { writeBallRotation } from "./superpower";
 
 export const applyRotation = (game: Game, p: PlayerObject) => {
   const props = room.getPlayerDiscProperties(p.id);
@@ -19,4 +20,8 @@ export const applyRotation = (game: Game, p: PlayerObject) => {
     };
   }
   game.rotateNextKick = false;
+  // Apply the fresh curve on the kick tick itself; the 7-tick batch (rotateBall) then
+  // keeps re-writing and decaying it as before. A stationary kicker yields power 0, so
+  // this just zeroes the gravity (the NaN direction components are never written).
+  writeBallRotation(game);
 };

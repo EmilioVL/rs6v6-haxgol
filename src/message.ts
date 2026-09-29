@@ -1,29 +1,48 @@
 import { room, PlayerAugmented } from "../index";
-import { blendColorsInt } from "./utils";
+import { chatColors } from "./settings";
 
-const percentage = (elo: number) => 1 / (1 + Math.E ** -((elo - 1200) / 100));
+// Haxball announcement styles.
+export type ChatStyle =
+  | "normal"
+  | "bold"
+  | "italic"
+  | "small"
+  | "small-bold"
+  | "small-italic";
+export const WHITE = 0xffffff;
 
 export const sendMessage = (
   msg: string,
   p?: PlayerAugmented | PlayerObject | null,
+  sender: string = "⚖️ Árbitro",
+  color: number = chatColors.arbiter,
+  style: ChatStyle = "small",
 ) => {
+  const text = `[${sender}] ${msg}`;
   if (p) {
-    room.sendAnnouncement(`[DM] ${msg}`, p.id, 0xd6cedb, "small", 2);
+    room.sendAnnouncement(text, p.id, color, style, 2);
   } else {
-    room.sendAnnouncement(`[Server] ${msg}`, undefined, 0xd6cedb, "small", 0);
+    room.sendAnnouncement(text, undefined, color, style, 0);
   }
 };
 
-export const playerMessage = async (p: PlayerAugmented, msg: string) => {
-  if (p.afk) {
-    sendMessage(`You are AFK. Write "!back" to come back.`, p);
+// High-importance line: BOLD + pure white, so it stands out (match result, key moments).
+export const sendImportant = (
+  msg: string,
+  p?: PlayerAugmented | PlayerObject | null,
+  sender: string = "⚖️ Árbitro",
+) => sendMessage(msg, p, sender, WHITE, "bold");
+
+// Private game-mechanic reminder — dash cooldown, powershot charge/lost, etc.
+// Deliberately terse and muted so it reads as a small nudge, not commentary; sent with
+// NO sender prefix (no "[…]" bracket at all). Usually targeted at a single player.
+export const sendReminder = (
+  msg: string,
+  p?: PlayerAugmented | PlayerObject | null,
+) => {
+  if (p) {
+    room.sendAnnouncement(msg, p.id, chatColors.reminder, "small", 2);
+  } else {
+    room.sendAnnouncement(msg, undefined, chatColors.reminder, "small", 0);
   }
-  const card = p.cardsAnnounced < 1 ? `` : p.cardsAnnounced < 2 ? `🟨 ` : `🟥 `;
-  room.sendAnnouncement(
-    `[${p.elo}] ${card}${p.name}: ${msg}`,
-    undefined,
-    blendColorsInt(0x636363, 0xfff7f2, percentage(p.elo) * 100),
-    "normal",
-    1,
-  );
 };

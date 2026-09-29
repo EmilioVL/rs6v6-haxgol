@@ -1,30 +1,29 @@
 {
-  "name": "jjrs",
-  "version": "1.3.7",
+  "name": "rs6v6-haxgol",
+  "version": "1.0.0",
   "main": "index.ts",
   "scripts": {
     "build": "tsc",
-    "start": "ts-node index.ts",
-    "prof": "ts-node --prof run.ts"
+    "check": "tsc --noEmit",
+    "start": "ts-node index.ts"
   },
-  "author": "Jakub Juszko",
-  "license": "MIT",
-  "homepage": "https://github.com/jakjus/jjrs#readme",
+  "author": "EmilioVL (based on JJRS by Jakub Juszko)",
+  "license": "SEE LICENSE IN LICENSE",
+  "homepage": "https://github.com/EmilioVL/rs6v6-haxgol#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/jakjus/jjrs.git"
+    "url": "git+https://github.com/EmilioVL/rs6v6-haxgol.git"
   },
-  "description": "Haxball Room Script for Jakjus Real Soccer (JJRS)",
+  "description": "Real Soccer 6v6 Haxball room rules engine — the rules of the HaxGOL room (Uruguay), based on JJRS",
   "dependencies": {
-    "@koush/wrtc": "^0.5.3",
     "@types/haxball-headless-browser": "^0.3.0",
-    "haxball.js": "^4.0.1",
-    "promised-sqlite3": "^2.1.0",
-    "ts-node": "^10.9.1"
+    "haxball.js": "4.0.1",
+    "ts-node": "^10.9.1",
+    "typescript": "^5.5.4"
   },
   "engines": {
     "npm": ">=8.6.0",
-    "node": ">=16.0.0"
+    "node": ">=18.0.0"
   },
   "devDependencies": {
     "prettier": "3.3.3"
@@ -37,10 +36,10 @@
     "real",
     "soccer",
     "rs",
-    "jakjus"
+    "6v6",
+    "uruguay"
   ],
   "bugs": {
-    "url": "https://github.com/jakjus/jjrs/issues"
-  },
-  "declaration": true
+    "url": "https://github.com/EmilioVL/rs6v6-haxgol/issues"
+  }
 }

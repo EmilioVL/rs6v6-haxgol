@@ -2,10 +2,16 @@ import { Game, room } from "../index";
 import { PlayerAugmented } from "../index";
 import { sendMessage } from "./message";
 import { sleep } from "./utils";
-import { offsideDiscs, mapBounds, defaults } from "./settings";
+import { offsideDiscs, mapBounds, defaults, offsideDefaults } from "./settings";
 import { freeKick } from "./out";
-import { duringDraft } from "./chooser";
-import { setBallInvMassAndColor } from "./teamplayBoost";
+import config from "../config";
+
+// Offside is config-driven: config.ts `offside` overrides any subset of the
+// settings defaults (`enabled`, `minPlayers`). Read once at load — config is static.
+const offsideCfg = {
+  ...offsideDefaults,
+  ...(config.offside ?? {}),
+};
 
 export const handleLastTouch = async (game: Game, p: PlayerAugmented) => {
   if (game.inPlay) {
@@ -15,13 +21,14 @@ export const handleLastTouch = async (game: Game, p: PlayerAugmented) => {
       checkOffside(game, p);
     }
   }
-  // moved to index.ts different logic (more distance)
-  //if (game.lastKick?.team !== p.team && game.inPlay) {
-  //  game.boostCount = 0;
-  //  game.lastKick = null;
-  //  setBallInvMassAndColor(game);
-  //}
   savePositionsOnTouch(game);
+  // Track the corner/free-kick taker: the first player to touch after the set piece is the taker;
+  // once a second distinct player touches, the set piece is over, so drop the marker.
+  const sp = game.lastSetPiece;
+  if (sp && (p.team === 1 || p.team === 2)) {
+    if (sp.takerId === null) sp.takerId = p.id;
+    else if (sp.takerId !== p.id) game.lastSetPiece = null;
+  }
   const ballPos = room.getBallPosition();
   if (!game.lastTouch || p.id !== game.lastTouch.byPlayer.id) {
     game.previousTouch = game.lastTouch;
@@ -35,6 +42,9 @@ const savePositionsOnTouch = (game: Game) => {
 };
 
 const checkOffside = async (game: Game, p: PlayerAugmented) => {
+  if (!offsideCfg.enabled) {
+    return; // offside disabled via config — no rule, no lines, no notice
+  }
   const lt = game.lastTouch;
   const currentGameId = game.id;
   if (!lt) {
@@ -67,8 +77,11 @@ const checkOffside = async (game: Game, p: PlayerAugmented) => {
   if (enemies.length < 1) {
     return;
   }
-  if (defenders.length > 1) {
-    return; // there was a defender
+  // R17: offside iff fewer than `defenderRank` opponents are goal-side of the
+  // receiver. defenderRank 1 = last defender (offside only with 0 ahead),
+  // 2 = second-to-last (standard football). Configurable via config.offside.
+  if (defenders.length >= offsideCfg.defenderRank) {
+    return; // enough defenders goal-side of the receiver — onside
   }
   if (!game.inPlay) {
     return;
@@ -77,15 +90,20 @@ const checkOffside = async (game: Game, p: PlayerAugmented) => {
     return;
   }
 
-  if (room.getPlayerList().filter((p) => p.team != 0).length <= 6) {
-    sendMessage("❌🚩 NO OFFSIDE with 6 players or below.");
+  if (
+    room.getPlayerList().filter((p) => p.team != 0).length <
+    offsideCfg.minPlayers
+  ) {
+    sendMessage(
+      `❌🚩 SIN OFFSIDE con ${offsideCfg.minPlayers - 1} jugadores o menos.`,
+    );
     return;
   }
 
   // its offside
   game.inPlay = false;
   game.eventCounter += 1;
-  sendMessage("🚩 Offside.");
+  sendMessage("🚩 ¡OFFSIDE!");
   const osPlace = receiverDuringPass.position;
   const allPosNow = room.getPlayerList().filter((p) => p.team != 0);
   const ballNow = room.getBallPosition();
@@ -114,12 +132,17 @@ const checkOffside = async (game: Game, p: PlayerAugmented) => {
     { id: "ball", position: { x: lt.x, y: lt.y } },
   ];
 
-  const secondOsLine = enemiesWithBall.sort(
+  // The offside line sits at the `defenderRank`-th most advanced opponent (or the
+  // ball, if it is further forward). Index clamped so an unusual rank / few
+  // players can't run off the end of the array.
+  const sortedByAdvance = enemiesWithBall.sort(
     (a, b) => atkDirection * b.position.x - atkDirection * a.position.x,
-  )[1];
+  );
+  const lineIdx = Math.min(offsideCfg.defenderRank - 1, sortedByAdvance.length - 1);
+  const offsideLine = sortedByAdvance[lineIdx];
 
-  const secondOsRadius =
-    secondOsLine.id == "ball" ? defaults.ballRadius : defaults.playerRadius;
+  const lineRadius =
+    offsideLine.id == "ball" ? defaults.ballRadius : defaults.playerRadius;
 
   room.setDiscProperties(colorOffsideDiscs[0], {
     x: osPlace.x + atkDirection * (defaults.playerRadius + 1),
@@ -131,11 +154,11 @@ const checkOffside = async (game: Game, p: PlayerAugmented) => {
   });
 
   room.setDiscProperties(colorLastDefDiscs[0], {
-    x: secondOsLine.position.x + atkDirection * (secondOsRadius + 1),
+    x: offsideLine.position.x + atkDirection * (lineRadius + 1),
     y: mapBounds.y + 100,
   });
   room.setDiscProperties(colorLastDefDiscs[1], {
-    x: secondOsLine.position.x + atkDirection * (secondOsRadius + 1),
+    x: offsideLine.position.x + atkDirection * (lineRadius + 1),
     y: -mapBounds.y - 100,
   });
   //await sleep(100)
@@ -143,7 +166,7 @@ const checkOffside = async (game: Game, p: PlayerAugmented) => {
   await sleep(2000);
   room.pauseGame(false);
   //await sleep(3000);
-  if (!room.getScores() || duringDraft || game.id != currentGameId) {
+  if (!room.getScores() || game.id != currentGameId) {
     return;
   }
   game.lastTouch = null;

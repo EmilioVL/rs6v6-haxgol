@@ -9,7 +9,13 @@ export const applySlowdown = () => {
       if (new Date().getTime() > pAug.slowdownUntil) {
         if (pAug.slowdown) {
           pAug.slowdown = 0;
-          room.setPlayerAvatar(p.id, "");
+          pAug.injuryAvatar = ""; // injury over — no base avatar to revert to anymore
+          // Clear the injury 🩹/❌ avatar only if it's still the current one — a card or dash
+          // set afterwards owns the avatar now and must not be wiped. (The post-dash recovery
+          // slowdown has no injury avatar, so this correctly leaves the avatar untouched.)
+          if (pAug.avatarToken === pAug.injuryAvatarToken) {
+            room.setPlayerAvatar(p.id, null);
+          }
           room.setPlayerDiscProperties(p.id, { xgravity: 0, ygravity: 0 });
         }
         return;
