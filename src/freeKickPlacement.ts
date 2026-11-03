@@ -18,6 +18,12 @@ import { mapBounds, freeKickBlockRadius, defaults } from "./settings";
  * When the random push can't satisfy that at his height (a free kick just outside the box leaves only a
  * thin strip behind the circle), he goes to the nearest free point just outside the circle, preferring
  * the goal side — only then does anything wall-like form, and only because there's no room otherwise.
+ *
+ * And NEVER UPFIELD (2026-10-28): no defender ends further from his own goal than he stood. A deep one
+ * whose own spot wasn't free (a team-mate touching him) used to be sent round the circle by the ball —
+ * across the pitch, in the worst case — and one inside the goal-line clearance was pulled out of it. Now
+ * he is nudged off whoever he touches without losing depth, the clearance only stops a push from taking
+ * him deeper than it, and the ring by the ball only offers points at least as deep as he was.
  */
 export const FK_GOAL_LINE_CLEARANCE = 40;
 export const FK_TOUCHLINE_CLEARANCE = 20;
@@ -36,11 +42,17 @@ export const placeFreeKickDefenders = (
   const maxX = mapBounds.x - FK_GOAL_LINE_CLEARANCE;
   const maxY = mapBounds.y - FK_TOUCHLINE_CLEARANCE;
   const dist = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.y - b.y);
-  const clamp = (p: Pt): Pt => ({
-    x: Math.max(-maxX, Math.min(maxX, p.x)),
+  const depth = (p: Pt) => goalDir * p.x; // how far toward the defenders' own goal
+  // The goal-line clearance on his own end: a push never takes him past it, but one already past it
+  // (deeper) keeps his depth. The far end and the touchlines are always clamped.
+  const ownLimit = (d: Pt) => Math.max(maxX, depth(d));
+  const clamp = (p: Pt, d: Pt): Pt => ({
+    x: goalDir > 0 ? Math.max(-maxX, Math.min(ownLimit(d), p.x)) : Math.min(maxX, Math.max(-ownLimit(d), p.x)),
     y: Math.max(-maxY, Math.min(maxY, p.y)),
   });
-  const legal = (p: Pt) => Math.abs(p.x) <= maxX && Math.abs(p.y) <= maxY && dist(p, ball) >= R;
+  const legal = (p: Pt, d: Pt, anyDepth = false) =>
+    depth(p) <= ownLimit(d) && -depth(p) <= maxX && Math.abs(p.y) <= maxY && dist(p, ball) >= R &&
+    (anyDepth || depth(p) >= depth(d) - 1e-9); // never upfield of where he stood
   const goalSide = (p: Pt) => goalDir * (p.x - ball.x) >= 0;
 
   // Closest to the ball first: he's the one most in the way, so he gets first pick.
@@ -60,19 +72,18 @@ export const placeFreeKickDefenders = (
     for (let t = 0; t < 12 && !pick; t++) {
       const cx = ball.x + goalDir * (50 + rand() * 200);
       const x = goalDir > 0 ? Math.max(d.x, cx) : Math.min(d.x, cx);
-      const c = clamp({ x, y: d.y });
-      if (legal(c) && isFree(c, idx)) pick = c;
+      const c = clamp({ x, y: d.y }, d);
+      if (legal(c, d) && isFree(c, idx)) pick = c;
     }
-    // 2) No room for that at his height: the nearest free point just outside the circle, on the goal
-    //    side if there is one. Two wider rings behind it in case the first is crowded.
-    if (!pick) {
+    // The nearest free point to him on rings around `centre`, on the goal side of the ball if there is one.
+    const nearestOnRings = (centre: Pt, rings: number[], anyDepth = false): Pt | null => {
       let best: Pt | null = null;
       let bestScore = Infinity;
-      for (const ring of [R + 0.5, R + gap, R + 2 * gap]) {
+      for (const ring of rings) {
         for (let k = 0; k < 72; k++) {
           const a = (k * 2 * Math.PI) / 72;
-          const p = { x: ball.x + Math.cos(a) * ring, y: ball.y + Math.sin(a) * ring };
-          if (!legal(p) || !isFree(p, idx)) continue;
+          const p = { x: centre.x + Math.cos(a) * ring, y: centre.y + Math.sin(a) * ring };
+          if (!legal(p, d, anyDepth) || !isFree(p, idx)) continue;
           const score = dist(p, d) + (goalSide(p) ? 0 : 10000); // goal side always wins
           if (score < bestScore) {
             bestScore = score;
@@ -80,9 +91,21 @@ export const placeFreeKickDefenders = (
           }
         }
       }
-      // 3) Nowhere at all (can't happen on this pitch — the smoke test checks): stay inside the lines.
-      pick = best ?? clamp(d);
-    }
+      return best;
+    };
+    // 2) That spot is taken (someone touching him) or not allowed: nudge him off where the push meant to
+    //    put him — his own spot when he's already deep, a typical push behind the ball otherwise.
+    const target = clamp({ x: goalDir > 0 ? Math.max(d.x, ball.x + 150) : Math.min(d.x, ball.x - 150), y: d.y }, d);
+    if (!pick) pick = nearestOnRings(target, [gap / 2, gap, 1.5 * gap, 2 * gap, 3 * gap]);
+    // 3) Still nothing (he's inside the circle and the strip behind it is thin): the nearest free point
+    //    just outside the circle, as deep as he was. Two wider rings behind it in case the first is crowded.
+    if (!pick) pick = nearestOnRings(ball, [R + 0.5, R + gap, R + 2 * gap]);
+    // 4) The ONE exception: a free kick on his own goal line, with him level or behind it, leaves no point
+    //    outside the circle as deep as he is. Staying inside it would let the disc shove him out any which
+    //    way, so he takes the nearest point outside it instead.
+    if (!pick) pick = nearestOnRings(ball, [R + 0.5, R + gap, R + 2 * gap], true);
+    // 5) Nowhere at all (the smoke test checks): stay where he is, inside the lines.
+    if (!pick) pick = clamp(d, d);
     out.set(d.id, pick);
     placed.push(pick);
   });

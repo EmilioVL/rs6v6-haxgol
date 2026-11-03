@@ -446,6 +446,19 @@ export const rejectSetPieceKick = (game: Game, p: PlayerObject): boolean => {
   return true;
 };
 
+// A kick from a button held since the ball was placed (throwRealBall) doesn't take the restart, whoever's
+// it is: the ball goes back to its spot like a wrong-team kick, and the restart stays pending. A penalty
+// needs nothing put back — its heavy ball barely moves until unlockPenaltyBall ejects it, so skipping
+// the eject is enough.
+export const rejectHeldKick = (game: Game, p: PlayerObject): boolean => {
+  if (game.inPlay || game.animation || !toAug(p).heldThroughRestart) return false;
+  if (game.penaltyPin) return true;
+  const sp = game.setPieceFor;
+  if (!sp) return false;
+  room.setDiscProperties(0, { x: sp.x, y: sp.y, xspeed: 0, yspeed: 0, xgravity: 0, ygravity: 0 });
+  return true;
+};
+
 /* IN-MATCH PENALTY ROLES. penalty() picks one taker and one keeper and never looks again, and with
  * everybody else held out of the box (c0), losing either one broke the penalty: no keeper → an empty
  * goal; no taker → nobody could reach the ball. So the roles are tracked (game.penaltyRoles) and handed
@@ -634,6 +647,13 @@ export const throwRealBall = async (
   const now = Date.now();
   room.getPlayerList().filter(p => p.team != 0).forEach(p => {
     const a = toAug(p);
+    // NOTHING CARRIED OVER INTO THE RESTART. A player still holding X when the ball lands at his feet
+    // took the restart in that same instant — the throw-in or goal kick "executed itself". His held kick
+    // can't take it now (rejectHeldKick, until he lets go), and a dash still running stops dead where it
+    // is instead of carrying him into the ball.
+    const d = room.getPlayerDiscProperties(p.id);
+    a.heldThroughRestart = !!d && d.damping === defaults.kickingDamping;
+    if (a.sliding && d) room.setPlayerDiscProperties(p.id, { xspeed: 0, yspeed: 0, xgravity: 0, ygravity: 0 });
     // A player in the middle of CLAIMING A FOUL keeps his hold. `activation` is also the foul-claim
     // counter (superpower.ts: ~0.8s of holding X inside a 2.6s window), and zeroing it here meant a
     // foul whose ball then went out late in the window could never be claimed, however long you

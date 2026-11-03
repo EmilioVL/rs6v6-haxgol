@@ -1,7 +1,7 @@
-import { room, Game, game } from "../index";
+import { room, Game, game, players } from "../index";
 import { regularTimeSec } from "./settings";
 import { sendMessage, sendImportant } from "./message";
-import { showCardsAtWhistle } from "./foul";
+import { isPenalty, showCardsAtWhistle } from "./foul";
 
 // Team display names for referee messages.
 export const teamName = (t: 1 | 2) => (t === 1 ? "Rojo" : "Azul");
@@ -55,8 +55,9 @@ export const updateMatchClock = (g: Game) => {
       // open play don't qualify). If the ball is IN PLAY at time-up there is NO bonus: the
       // match ends at the next stoppage (ball out or halfway-line crossing). Anything that
       // goes out AFTER time-up no longer earns a last play.
+      // A PENALTY is always taken, whoever is winning (below, in "ending").
       const team = g.awaitingKickTeam;
-      if (!g.inPlay && team != null && !winning(team)) {
+      if (!g.inPlay && team != null && !winning(team) && !g.penaltyPin) {
         g.finalPlayState = "granted";
         sendMessage(`⏱️ Última jugada: ${teamName(team)} ejecuta la pelota parada.`);
       }
@@ -76,6 +77,22 @@ export const updateMatchClock = (g: Game) => {
       g.concluding = true;
       endMatch(sc);
     };
+
+    // A PENALTY IS THE LAST PLAY. Time up ended the match at the next stoppage, and a penalty IS a
+    // stoppage: one called after time up was never taken, and a box foul still being claimed was cut
+    // short by the ball going out or crossing the halfway line. Now a penalty pending — called before or
+    // after time up, for either team — is granted and played out to the next stoppage like any last
+    // play, and while a foul in the box can still be claimed the whistle waits for that window. The
+    // halfway mark isn't moved meanwhile, so a crossing during the wait still ends it afterwards.
+    if (g.finalPlayState !== "granted") {
+      if (g.penaltyPin && g.awaitingKickTeam) {
+        g.finalPlayState = "granted";
+        sendMessage(`⏱️ Última jugada: penal para ${teamName(g.awaitingKickTeam)}.`);
+        return;
+      }
+      const t = Date.now();
+      if (players.some((p) => (p.team === 1 || p.team === 2) && p.canCallFoulUntil > t && isPenalty(p))) return;
+    }
 
     if (g.finalPlayState === "none") {
       // No last play was granted → end at the next stoppage (ball out OR mid-line cross).

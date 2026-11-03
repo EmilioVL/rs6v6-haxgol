@@ -48,7 +48,8 @@ los jugadores a los equipos y arrancá el partido desde el menú de Haxball.
 ### Configuración
 
 - **`config.ts`**: nombre de la sala, pública/privada, contraseña, máximo de jugadores, duración del
-  partido (`matchMinutes`) y offside.
+  partido (`matchMinutes`) y offside. El nombre trae **`(𝐇)`** al final: cambiale lo demás, pero dejalo,
+  así en la lista de salas se sabe que se juega con el reglamento de HaxGOL.
 - **`src/settings.ts`**: todos los números de las reglas (umbrales de tarjetas, duración de lesiones,
   potencia del dash y del powershot, tiempos de los tiros libres y penales…), comentados. Si cambiás
   algo, ya no es el reglamento oficial, pero sirve para probar.
@@ -86,12 +87,15 @@ Salir y volver a entrar no borra una tarjeta dentro del mismo partido.
 **Pelota afuera.** Lateral, saque de arco y córner se ejecutan **sólo por el equipo que corresponde**: si
 la patea el otro, vuelve a su lugar. En el lateral los rivales quedan detrás de una línea; en el saque de
 arco, fuera del área; en el córner, fuera de un círculo. Si no se saca a tiempo (la pelota empieza a
-titilar a los 6 segundos), el lateral pasa al otro equipo y el saque de arco se vuelve córner.
+titilar a los 6 segundos), el lateral pasa al otro equipo y el saque de arco se vuelve córner. Si tenías X
+apretado cuando la pelota se acomodó, con esa patada no sale: soltá y volvé a apretar (vale para toda
+pelota parada, también tiros libres y penales); un dash que venía en marcha se frena ahí.
 
 **Tiros libres.** Los rivales quedan fuera de un círculo alrededor de la pelota y se acomodan del lado de
-su arco. La pelota no se puede patear durante un instante, para que un X mantenido no la saque sin
+su arco, y nunca más lejos de su arco que donde estaban (salvo un tiro libre sobre la línea de su propio
+arco, donde no hay lugar fuera del círculo). La pelota no se puede patear durante un instante, para que un X mantenido no la saque sin
 querer. La primera patada de un córner, saque de arco, tiro libre o penal sale más rápida y con más efecto
-(la del lateral no).
+(la del lateral no). Un gol directo de córner o tiro libre (lo mete el que lo pateó) no tiene asistencia.
 
 **Penales.** Patea el compañero más cerca del punto penal; ataja el rival más cerca de su arco. El resto
 queda fuera del área. El tiro sale derecho y a velocidad fija: apuntás con el ángulo con el que llegás a
@@ -108,7 +112,9 @@ contrario de tu movimiento.
 agregado** (2/5 del tiempo que la pelota estuvo parada). Cumplido el agregado, el partido termina en la
 **próxima pelota parada o cuando la pelota cruza la mitad de cancha**. **Última jugada:** si en ese
 momento hay una pelota parada pendiente para un equipo que va perdiendo o empatando, se la deja ejecutar
-y el partido termina en la siguiente parada. Un empate queda empate.
+y el partido termina en la siguiente parada. **Un penal siempre se patea:** cobrado antes o después de
+cumplido el tiempo, vaya ganando quien vaya, es la última jugada y se juega hasta la parada siguiente; y
+si hay una falta en el área todavía por reclamar, el final espera a que se reclame. Un empate queda empate.
 
 **Offside.** Desactivado por defecto (la sala de HaxGOL juega sin offside). Se activa en `config.ts`.
 
@@ -143,8 +149,16 @@ Respecto a [JJRS 1.3.7](https://github.com/jakjus/jjrs):
 Podés usarlo, modificarlo y hostearlo libremente, incluso sin publicar tus cambios. **La única condición:**
 toda sala que use este código (o uno basado en él) tiene que mostrarle a sus jugadores el crédito
 **"Reglamento RS 6v6 de HaxGOL — github.com/EmilioVL/rs6v6-haxgol"**, al entrar o con un comando que se
-anuncie al entrar. La sala ya lo hace así como viene. El nombre "HaxGOL" no está incluido en la licencia:
-una versión modificada no puede presentarse como el reglamento oficial de HaxGOL. Detalles en `LICENSE`.
+anuncie al entrar. La sala ya lo hace así como viene. Detalles en `LICENSE`.
+
+**El nombre de tu sala:**
+- ✅ La única marca de estas reglas es **`(𝐇)` al final del nombre**, como viene en `config.ts`:
+  `Pibes RS 6v6 (𝐇)`. Es opcional (el crédito en el chat es lo obligatorio).
+- ❌ **"HaxGOL" no puede ir en el nombre de tu sala, de ninguna forma**: ni en letra común ni en letra especial
+  (**𝐇𝐚𝐱𝐆𝐎𝐋**), escrito como sea (`HaxGOL`, `haxgol`, `Hax Gol`…). Tampoco podés presentar tu sala como una sala
+  de HaxGOL. Las salas oficiales son sólo las que se enlazan desde https://haxgol.duckdns.org/play.
+- En el chat sí: el crédito "Reglamento RS 6v6 de HaxGOL" va ahí, y es obligatorio.
+- Una versión modificada tampoco puede presentarse como el reglamento oficial de HaxGOL.
 
 Basado en [JJRS](https://github.com/jakjus/jjrs) de [Jakub Juszko](https://github.com/jakjus) (MIT); su
 aviso de copyright se mantiene en `LICENSE`.
@@ -190,6 +204,7 @@ start the match from Haxball's menu.
 ### Configuration
 
 - **`config.ts`**: room name, public/private, password, max players, match length (`matchMinutes`) and offside.
+  The name ends in **`(𝐇)`**: change the rest, but keep it, so the room list shows the room plays the HaxGOL ruleset.
 - **`src/settings.ts`**: every number behind the rules (card thresholds, injury lengths, dash and powershot
   strength, free-kick and penalty timings…), commented. Changing them means it's no longer the official
   ruleset, but it's handy for experiments.
@@ -222,11 +237,15 @@ doesn't wipe a card within the same match.
 **Ball out.** Throw-ins, goal kicks and corners can **only be taken by the awarded team**: if the other
 side kicks it, it goes back to its spot. Opponents are kept behind a line (throw-in), out of the box (goal
 kick) or out of a circle (corner). Not taken in time (the ball starts flashing at 6 s)? The throw-in goes
-to the other team and the goal kick becomes a corner.
+to the other team and the goal kick becomes a corner. If you were already holding X when the ball was
+placed, that kick doesn't take it: let go and press again (any set piece, free kicks and penalties too); a
+dash still running at that moment stops dead.
 
-**Free kicks.** Opponents are kept outside a circle around the ball and placed goal-side. The ball can't
+**Free kicks.** Opponents are kept outside a circle around the ball and placed goal-side, and never further from their goal than they stood (except a free kick on their own goal
+line, where there's no room outside the circle). The ball can't
 be kicked for a moment, so a held X can't take it by accident. The first kick of a corner, goal kick, free
-kick or penalty is quicker and curls more (not a throw-in's).
+kick or penalty is quicker and curls more (not a throw-in's). A goal straight from a corner or free kick (scored by
+the taker) has no assist.
 
 **Penalties.** The team-mate nearest the spot takes it; the opponent nearest his goal keeps. Everyone else
 stays out of the box. The shot is straight at a fixed speed: you aim with your approach angle. If the
@@ -241,7 +260,9 @@ anyone else kicking it gets no boost.
 **Time.** Regular time of `matchMinutes` (5 by default). Then **added time** is announced (2/5 of the time
 the ball was dead). Once it's up, the match ends at the **next stoppage or when the ball crosses the
 halfway line**. **Last play:** if a set piece is pending at that moment for a team that is losing or
-level, it's played and the match ends at the following stoppage. A draw stays a draw.
+level, it's played and the match ends at the following stoppage. **A penalty is always taken:** called
+before or after time is up, whoever is winning, it's the last play and runs to the following stoppage; and
+while a foul in the box can still be claimed, full time waits for it. A draw stays a draw.
 
 **Offside.** Off by default (HaxGOL plays without offside). Enable it in `config.ts`.
 
@@ -275,8 +296,16 @@ Compared to [JJRS 1.3.7](https://github.com/jakjus/jjrs):
 You may use, modify and host it freely, even without publishing your changes. **The one condition:** any
 room running this code (or code based on it) must show its players the credit **"Reglamento RS 6v6 de
 HaxGOL — github.com/EmilioVL/rs6v6-haxgol"**, on joining or through a command announced on joining. The room
-already does this out of the box. The "HaxGOL" name is not licensed: a modified version can't present itself
-as the official HaxGOL ruleset. Details in `LICENSE`.
+already does this out of the box. Details in `LICENSE`.
+
+**Your room's name:**
+- ✅ The only mark of this ruleset is **`(𝐇)` at the end of the name**, as `config.ts` ships it:
+  `Pibes RS 6v6 (𝐇)`. It's optional (the credit in chat is what's required).
+- ❌ **"HaxGOL" can't be in your room's name in any form**: neither in plain nor in stylized letters
+  (**𝐇𝐚𝐱𝐆𝐎𝐋**), however it's written (`HaxGOL`, `haxgol`, `Hax Gol`…). Nor can you present your room as a
+  HaxGOL room. The official rooms are only the ones linked from https://haxgol.duckdns.org/play.
+- In chat, yes: the credit "Reglamento RS 6v6 de HaxGOL" goes there, and it's required.
+- A modified version can't present itself as the official HaxGOL ruleset either.
 
 Based on [JJRS](https://github.com/jakjus/jjrs) by [Jakub Juszko](https://github.com/jakjus) (MIT); his
 copyright notice is kept in `LICENSE`.

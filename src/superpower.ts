@@ -54,7 +54,7 @@ export const checkAllX = (game: Game) => {
             }
             game.animation = false; // drop the set-piece animation guard so the awarded ball goes live
           }
-          sendMessage(`${pp.name} reclamó la falta.`);
+          sendMessage(pp.fouledBy ? `${pp.name} reclamó la falta de ${pp.fouledBy}.` : `${pp.name} reclamó la falta.`);
           if (isPenalty(pp)) {
             penalty(game, pp.team, { ...pp.fouledAt });
             pp.activation = 0;
@@ -88,6 +88,7 @@ export const checkAllX = (game: Game) => {
         // When X is RELEASED
         pp.activation = 0;
         pp.slideUsed = false;
+        pp.heldThroughRestart = false; // let go: his next press may take a restart (rejectHeldKick)
       }
     });
 };

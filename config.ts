@@ -4,7 +4,10 @@
 
 export default {
   // ── Sala / Room ──────────────────────────────────────────────────────
-  roomName: "RS 6v6 • Reglamento HaxGOL", // nombre en la lista de salas / name in the room list
+  // Nombre en la lista de salas. Cambiale lo que quieras, pero dejá el "(𝐇)" al final: es la marca de que
+  // la sala juega con el reglamento de HaxGOL (la 𝐇 es la de 𝐇𝐚𝐱𝐆𝐎𝐋). / Name in the room list. Change it
+  // freely, but keep the "(𝐇)" at the end: it marks the room as playing the HaxGOL ruleset.
+  roomName: "RS 6v6 (𝐇)",
   public: false, // false = privada, sólo con link / private, link-only
   password: "", // "" = sin contraseña / no password
   maxPlayers: 16,

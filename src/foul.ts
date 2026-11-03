@@ -265,6 +265,7 @@ const handleSlide = (
   const severe = foulPowerBase >= redThreshold; // far + fast = straight-red-worthy
 
   victim.fouledAt = { x: victimProps.x, y: victimProps.y };
+  victim.fouledBy = slider.name; // named when he claims it (superpower.ts)
   // Window to claim: must START holding within foulClaimStartWindowMs, and the ~1s hold
   // (foulClaimActivation) must complete before this deadline — i.e. finish by start+hold.
   victim.canCallFoulUntil =

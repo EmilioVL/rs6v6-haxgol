@@ -7,6 +7,7 @@ import {
   clearThrowInBlocks,
   unlockPenaltyBall,
   rejectSetPieceKick,
+  rejectHeldKick,
   coverPenaltyRole,
 } from "./src/out";
 import { checkAllX, rotateBall, applyDashShot, clearExpiredDashIcons } from "./src/superpower";
@@ -95,10 +96,12 @@ export class PlayerAugmented {
   slowdownUntil: number;
   cooldownUntil: number;
   fouledAt: { x: number; y: number };
+  fouledBy: string; // who made the latest foul on him — named when he claims it (superpower.ts)
   canCallFoulUntil: number;
   powershotActive: boolean;
   ballContactStart: number;
   slideUsed: boolean;
+  heldThroughRestart: boolean; // X was already DOWN when a restart's ball was placed (out.ts throwRealBall): his kick can't take it until he lets go (rejectHeldKick). Cleared on release (superpower.ts).
   slidePlayedBall: boolean; // set true when this slide plays the ball — the rest of that slide can't foul (you played the ball first). Latched from a touch (handleBallTouch), a kick (onPlayerBallKick, whose range is wider than the touching radius), and checkFoul's own on-the-ball / struck-this-tick tests (src/foulGeometry.ts). Reset at each dash start (slide()).
   slidePrevVel: { x: number; y: number } | null; // the slider's velocity from the PREVIOUS tick. Haxball resolves a collision BEFORE onGameTick fires, so this tick's velocity is already post-impact (a head-on hit is slowed/reversed) — fouls are judged on this pre-contact sample instead. Seeded with the dash launch velocity in slide().
   avatarToken: number; // bumped on each timed/goal avatar set, so a stale auto-revert timer never clears a newer avatar (see setTimedAvatar)
@@ -122,9 +125,11 @@ export class PlayerAugmented {
     this.cooldownUntil = p.cooldownUntil || 0;
     this.canCallFoulUntil = 0;
     this.fouledAt = { x: 0, y: 0 };
+    this.fouledBy = "";
     this.powershotActive = false;
     this.ballContactStart = 0;
     this.slideUsed = false;
+    this.heldThroughRestart = false;
     this.slidePlayedBall = false;
     this.slidePrevVel = null;
     this.avatarToken = 0;
@@ -447,10 +452,14 @@ const roomBuilder = async () => {
     // A goal is a stoppage: show any card a foul earned during open play (announceCards
     // otherwise only fires on a ball-out or a claimed foul's free kick).
     announceCards(game);
-    game.lastSetPiece = null;
     const lastP = game.lastTouch?.byPlayer ?? null;
     const prevP = game.previousTouch?.byPlayer ?? null;
     const ownGoal = !!lastP && lastP.team !== team;
+    // A DIRECT corner or free-kick goal (the scorer is still the taker) has no assist: the taker's "touch before"
+    // is from before the restart. Read before the marker is cleared.
+    const sp = game.lastSetPiece;
+    const directSetPieceGoal = !ownGoal && !!sp && sp.team === team && sp.takerId === lastP?.id;
+    game.lastSetPiece = null;
     if (!lastP) return;
     // Goal-scored avatars, shown until the next kickoff (cleared in onPositionsReset):
     // ⚽ for the scorer, 🅰️ for the assister, ❗ for an own-goaler.
@@ -458,7 +467,7 @@ const roomBuilder = async () => {
       sendMessage(`⚽ Gol en contra de ${lastP.name}.`);
       setGoalAvatar(game, lastP.id, "❗");
     } else {
-      const assisted = !!prevP && prevP.id !== lastP.id && prevP.team === team;
+      const assisted = !directSetPieceGoal && !!prevP && prevP.id !== lastP.id && prevP.team === team;
       sendMessage(`⚽ ¡Gol de ${lastP.name}!${assisted ? ` Asistencia de ${prevP!.name}.` : ""}`);
       setGoalAvatar(game, lastP.id, "⚽");
       if (assisted) setGoalAvatar(game, prevP!.id, "🅰️");
@@ -564,6 +573,7 @@ const roomBuilder = async () => {
       p.powershotActive = false;
       p.ballContactStart = 0;
       p.slideUsed = false;
+      p.heldThroughRestart = false;
       p.dashIconUntil = 0;
       p.injuryAvatar = "";
     });
@@ -639,6 +649,9 @@ const roomBuilder = async () => {
     // themselves (they're standing right where the ball is placed). Put the ball back and drop
     // the kick entirely: nothing below should treat a rejected kick as having played the ball.
     if (game && rejectSetPieceKick(game, p)) return;
+    // ...and nobody takes a restart with a kick button he was ALREADY holding when the ball was placed
+    // (a dash at the ball, a held X): he has to let go and press again. Same team included.
+    if (game && rejectHeldKick(game, p)) return;
     // Was this the taking of an in-match penalty? The pen ball is locked (penaltyPin) until the
     // taker's kick ejects it — capture it BEFORE unlockPenaltyBall clears the pin.
     const wasPenalty = !!game?.penaltyPin;
