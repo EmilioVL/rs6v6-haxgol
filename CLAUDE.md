@@ -29,6 +29,10 @@ Emilio's sessions are coordinated by the **bodocle session** on his server. Full
 - **Emilio's to-dos live in `TODO-EMILIO.md`** (repo root, default branch). Only what Emilio himself has to
   do or decide (decisions, logins, payments, steps on his phone or laptop, deploys he runs). Add an item in
   the same commit as the work that creates it, move it to Done when he says it's done, fix stale ones.
+  **Before ending any turn in which Emilio answered, decided, did or dropped something** (talking to you
+  directly or through a bodocle message), re-read `TODO-EMILIO.md` and update it in the same push: Done
+  (with one line on what he decided) for what he settled, remove what's no longer needed, add what's new.
+  The tracker marks open items older than 7 days "still current?": refresh their details or close them.
   bodocle's project tracker shows this file as it is, so keep the format exactly:
   ```
   ## Open
