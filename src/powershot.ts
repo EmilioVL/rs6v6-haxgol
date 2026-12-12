@@ -1,6 +1,7 @@
 import { room, Game, PlayerAugmented, players } from "../index";
 import { sendReminder } from "./message";
 import { powershot, defaults, ballDamping } from "./settings";
+import { injuredLevel } from "./injury";
 
 // Short private reminders for the powershot mechanic (sendReminder: no sender prefix), so they
 // stay a small, personal nudge.
@@ -33,6 +34,13 @@ export const updatePowershot = (
 ) => {
   const touching = dist <= contactDist + 0.1;
   const broken = dist > contactDist + powershot.breakDistance;
+  // Injured (2026-12-09): no powershot charges, and one already charged is lost when he gets hurt.
+  if (injuredLevel(p)) {
+    if (p.powershotActive) sendReminder("🩼 Lesionado no cargás el cañón: se perdió la carga.", p);
+    p.powershotActive = false;
+    p.ballContactStart = 0;
+    return;
+  }
   if (!game.inPlay || broken) {
     if (p.powershotActive) {
       sendReminder(pick(lostPhrases), p);
@@ -119,13 +127,14 @@ export const syncPowershotDrag = (game: Game) => {
 // a kick anyway. Only the thief eats the post-kick rewrite's slight ping-lag artifact — a legit
 // powershot still launches natively, with the kicker's client predicting it correctly.
 const undoUnearnedBoost = (game: Game) => {
-  const b = room.getDiscProperties(0);
+  const b = game.kickBallVelocity();
   if (!b) return;
   const vx0 = game.ballPrev?.vx ?? 0;
   const vy0 = game.ballPrev?.vy ?? 0;
-  room.setDiscProperties(0, {
-    xspeed: vx0 + (b.xspeed - vx0) / powershot.invMassFactor,
-    yspeed: vy0 + (b.yspeed - vy0) / powershot.invMassFactor,
+  // Through Game.setKickBallVel, so the rekick and dash shot that run next build on it instead of on the engine's kick.
+  game.setKickBallVel({
+    x: vx0 + (b.x - vx0) / powershot.invMassFactor,
+    y: vy0 + (b.y - vy0) / powershot.invMassFactor,
   });
 };
 

@@ -10,7 +10,7 @@ import {
   rejectHeldKick,
   coverPenaltyRole,
 } from "./src/out";
-import { checkAllX, rotateBall, applyDashShot, clearExpiredDashIcons } from "./src/superpower";
+import { checkAllX, rotateBall, applyDashShot, applyRekick, clearExpiredDashIcons } from "./src/superpower";
 import { handleLastTouch } from "./src/offside";
 import { checkFoul, announceCards, decayFoulAccum, showCardsOnExit } from "./src/foul";
 import * as fs from "fs";
@@ -24,7 +24,14 @@ import {
   clearPowershotDrag,
 } from "./src/powershot";
 import { updateMatchClock } from "./src/matchClock";
-import { ballDamping, penaltyShotClaimBlockMs } from "./src/settings";
+import {
+  ballDamping,
+  penaltyShotClaimBlockMs,
+  curveDecayTicks,
+  slowdownEveryTicks,
+  slideDurationMs,
+} from "./src/settings";
+import { injuredLevel, injuredKick, type InjuryLevel } from "./src/injury";
 import { notePause, noteUnpause, clearPauseState } from "./src/pause";
 import * as crypto from "node:crypto";
 import config from "./config";
@@ -89,6 +96,7 @@ export class PlayerAugmented {
   cardsAnnounced: number; // the foulsMeter level already SHOWN by announceCards (so a card is announced once).
   foulAccum: number; // persistent booking meter, 0 → redThreshold. Crossing yellowThreshold books a yellow, redThreshold a red. Decays over the match (decayFoulAccum); does NOT reset on a yellow.
   sliding: boolean;
+  dashStartedAt: number; // when his current/last dash began (src/superpower.ts slide); 0 = none this match
   conn: string;
   activation: number;
   team: 0 | 1 | 2;
@@ -107,8 +115,11 @@ export class PlayerAugmented {
   avatarToken: number; // bumped on each timed/goal avatar set, so a stale auto-revert timer never clears a newer avatar (see setTimedAvatar)
   dashAvatarToken: number; // avatarToken value at the last 👟 dash-avatar set — transient dash clears only fire if still current (so they can't wipe a card/injury)
   dashIconUntil: number; // when the 👟 should be cleared (= the post-slide recovery end, i.e. when normal movement returns — NOT the full dash cooldown). Reverted by the per-tick clearExpiredDashIcons sweep.
-  injuryAvatarToken: number; // avatarToken value at the last 🩹/❌ injury-avatar set — applySlowdown clears only if still current
-  injuryAvatar: string; // the current injury emoji (🩹/❌) so a transient avatar (goal/card/dash) can REVERT to it while the player is still hurt, instead of clearing to blank. "" = no injury.
+  injuryAvatarToken: number; // avatarToken value at the last 🩹/🩼/🦽 injury-avatar set — applySlowdown clears only if still current
+  injuryAvatar: string; // the current injury emoji (🩹/🩼/🦽) so a transient avatar (goal/card/dash) can REVERT to it while the player is still hurt, instead of clearing to blank. "" = no injury.
+  injuryLevel: InjuryLevel | null; // the level of the current (or last) injury — src/injury.ts; read with injuryAvatar
+  injuryName: string; // its real name, told on a dash
+  injuryNoticeAt: number; // last time the dash attempt told him (rate limit, settings.injuryNoticeEveryMs)
   constructor(p: PlayerObject & Partial<PlayerAugmented>) {
     this.id = p.id;
     this.name = p.name;
@@ -120,6 +131,7 @@ export class PlayerAugmented {
     this.foulAccum = p.foulAccum || 0;
     this.activation = 0;
     this.sliding = false;
+    this.dashStartedAt = 0;
     this.slowdown = p.slowdown || 0;
     this.slowdownUntil = p.slowdownUntil || 0;
     this.cooldownUntil = p.cooldownUntil || 0;
@@ -137,6 +149,9 @@ export class PlayerAugmented {
     this.dashIconUntil = 0;
     this.injuryAvatarToken = 0;
     this.injuryAvatar = "";
+    this.injuryLevel = null;
+    this.injuryName = "";
+    this.injuryNoticeAt = 0;
   }
   get position() {
     return room.getPlayer(this.id).position;
@@ -152,7 +167,13 @@ export class Game {
   eventCounter: number;
   lastTouch: lastTouch | null;
   previousTouch: previousTouch | null;
+  // The last change of possession: which team won the ball, and when (src/offside.ts handleLastTouch). Read by
+  // src/foulContext.ts to tell a foul that stops a counterattack.
+  possessionWon: { team: 1 | 2; at: number } | null;
   ballRotation: { x: number; y: number; power: number };
+  // Ticks since the curve's last decay step (rotateBall, every curveDecayTicks in play). Set by the kick (applyRotation),
+  // so every kick's curve decays on the same schedule — see rotateBall.ts.
+  curveTick: number;
   positionsDuringPass: PlayerObject[];
   skipOffsideCheck: boolean;
   holdPlayers: holdPlayer[];
@@ -168,6 +189,8 @@ export class Game {
   // restart happens. A pending free kick can only be overridden by a PENALTY claim (superpower.ts).
   lastSetPiece: { type: "corner" | "freeKick"; team: 1 | 2; takerId: number | null } | null;
   ballPrev: { x: number; y: number; vx: number; vy: number } | null; // previous tick's ball state (incoming trajectory for the foul and powershot logic)
+  cornerTakeEvent: number | null; // eventCounter of the last corner take: the next kick in that play is a rekick (applyRekick)
+  kickBallVel: { x: number; y: number } | null; // the ball's velocity as the current kick handler rewrote it (setKickBallVel)
   // Match clock (managed by updateMatchClock in src/matchClock.ts):
   outOfPlaySec: number; // seconds the ball was out of play during regular time (→ added time)
   lastClockSec: number | null; // previous tick's getScores().time, to accumulate outOfPlaySec
@@ -191,6 +214,7 @@ export class Game {
   // Ending-phase grant state: "granted" = we let a losing/drawing team's pending set
   // piece be taken; "live" = they took it and the play is on (end at its next stoppage).
   finalPlayState: "none" | "granted" | "live";
+  lastPlayPenalty: boolean; // a penalty was granted as the last play: no second one after it (matchClock.ts)
   // Penalty ball lock (src/out.ts lockPenaltyBall): non-null while a penalty ball is placed —
   // it holds the spot and marks the ball as made nearly immovable (heavy) + solid, so the taker
   // is stopped by it and can't shove it. onPlayerBallKick → unlockPenaltyBall ejects it (reading
@@ -220,9 +244,11 @@ export class Game {
     this.inPlay = true;
     this.lastTouch = null;
     this.previousTouch = null;
+    this.possessionWon = null;
     this.animation = false;
     this.stopped = false;
     this.ballRotation = { x: 0, y: 0, power: 0 };
+    this.curveTick = 0;
     this.positionsDuringPass = [];
     this.skipOffsideCheck = false;
     this.holdPlayers = players.map((p) => ({ id: p.id, auth: p.auth, name: p.name, team: p.team }));
@@ -231,6 +257,8 @@ export class Game {
     this.powershotDragActive = false;
     this.lastSetPiece = null;
     this.ballPrev = null;
+    this.cornerTakeEvent = null;
+    this.kickBallVel = null;
     this.outOfPlaySec = 0;
     this.lastClockSec = null;
     this.matchPhase = "regular";
@@ -240,6 +268,7 @@ export class Game {
     this.awaitingKickTeam = null;
     this.setPieceFor = null;
     this.finalPlayState = "none";
+    this.lastPlayPenalty = false;
     this.penaltyPin = null;
     this.penaltyRoles = null;
     this.penaltyShotUntil = 0;
@@ -253,9 +282,29 @@ export class Game {
   // pre-collision (incoming) trajectory.
   captureBallState() {
     const b = room.getDiscProperties(0);
-    if (b) {
-      this.ballPrev = { x: b.x, y: b.y, vx: b.xspeed, vy: b.yspeed };
+    const v = this.kickBallVelocity(); // a kick's rewrite still queued counts already (kickBallVelocity)
+    if (b && v) {
+      this.ballPrev = { x: b.x, y: b.y, vx: v.x, vy: v.y };
     }
+  }
+  // The ball's velocity around a kick. haxball.js defers every room.set* call to a microtask (a resolved promise), so it
+  // lands only after the engine is done stepping — the kick's step, and onGameTick of that frame too. Until then a
+  // read still sees the ENGINE's kick, and two writes from the same handler mean the later one, computed from that
+  // stale read, silently replaces the earlier. So a rewrite of the ball during a kick goes through setKickBallVel,
+  // and reads that care through kickBallVelocity: our velocity while it is still queued, the live one after.
+  kickBallVelocity(): { x: number; y: number } | null {
+    if (this.kickBallVel) return { ...this.kickBallVel };
+    const b = room.getDiscProperties(0);
+    return b ? { x: b.xspeed, y: b.yspeed } : null;
+  }
+  setKickBallVel(v: { x: number; y: number }) {
+    const mine = { ...v };
+    this.kickBallVel = mine;
+    room.setDiscProperties(0, { xspeed: v.x, yspeed: v.y });
+    // Queued after the library's own microtask for the write above, so this runs right once it has landed.
+    queueMicrotask(() => {
+      if (this.kickBallVel === mine) this.kickBallVel = null;
+    });
   }
   handleBallTouch() {
     const ball = room.getDiscProperties(0);
@@ -302,6 +351,10 @@ export class Game {
 }
 
 export let players: PlayerAugmented[] = [];
+// Inside a dash right now: within slideDurationMs of its start (src/superpower.ts slide), WHATEVER his speed — the end
+// of a dash, slowed down to a normal run, is still the dash that gave him the reach. Unlike `sliding`, which the first
+// ball contact clears, this stays true for the whole dash.
+export const inDash = (p: { dashStartedAt?: number }): boolean => !!p.dashStartedAt && Date.now() - p.dashStartedAt <= slideDurationMs;
 export let toAug = (p: PlayerObject) => {
   const found = players.find((pp) => pp.id == p.id);
   if (!found) {
@@ -335,7 +388,7 @@ const centerLoneNow = () => {
     yspeed: 0,
   });
 };
-// The injury (🩹/❌) is the "base" avatar: a transient one (goal/card/dash) OVERLAYS it and,
+// The injury (🩹/🩼/🦽) is the "base" avatar: a transient one (goal/card/dash) OVERLAYS it and,
 // when it clears, reverts HERE instead of blanking — so an injured player keeps their injury
 // icon after a kickoff, a dash, or a booked-card revert. Re-owns the injury token so its own
 // eventual expiry clear (applySlowdown) still matches. No injury ⇒ clear to blank.
@@ -439,6 +492,7 @@ const roomBuilder = async () => {
   room.setScoreLimit(0);
 
   let i = 0;
+  let slowdownTick = 0; // applySlowdown's own cadence (slowdownEveryTicks)
 
   room.onTeamGoal = (team) => {
     if (!game) return;
@@ -491,14 +545,25 @@ const roomBuilder = async () => {
       game.handleBallTouch();
       syncPowershotBallMass(game); // same tick as charge transitions (handleBallTouch)
       syncPowershotDrag(game); // end a struck powershot's extra drag once the shot is spent
+      // The curve decays on its OWN counter, restarted by each kick (applyRotation), not on the 7-tick batch below:
+      // on the batch, the full-strength curve lasted 1–7 ticks depending on when in the cycle the kick fell, so the
+      // same kick bent up to ±13% differently.
+      if (game.inPlay && ++game.curveTick >= curveDecayTicks) {
+        game.curveTick = 0;
+        game.rotateBall();
+      }
+      // Every slowdownEveryTicks, not the 7-tick batch: the brake is −speed × slowdown, and a 7-tick-old speed pushed a
+      // slowed player who turned around for up to 6 ticks the way he was now going.
+      if (++slowdownTick >= slowdownEveryTicks) {
+        slowdownTick = 0;
+        game.applySlowdown();
+      }
       if (i > 6) {
         if (game.inPlay) {
           game.handleBallOutOfBounds();
-          game.rotateBall();
         } else {
           game.handleBallInPlay();
         }
-        game.applySlowdown();
         decayFoulAccum(); // bleed off booking accumulation over the match
         clearExpiredDashIcons(); // revert the 👟 once the post-slide recovery ends (normal movement returns)
         game.checkAllX();
@@ -566,6 +631,7 @@ const roomBuilder = async () => {
       p.foulAccum = 0;
       p.activation = 0;
       p.sliding = false;
+      p.dashStartedAt = 0;
       p.slowdown = 0;
       p.slowdownUntil = 0;
       p.cooldownUntil = 0;
@@ -610,7 +676,7 @@ const roomBuilder = async () => {
       game.outSetPiece = null; // a kickoff is NOT a cancellable out-of-play restart
       // The goal-scored avatars (⚽/🅰️/❗) belong to the goal just celebrated — clear them
       // now that the new kickoff is set. A still-injured scorer/assister reverts to their
-      // injury icon (🩹/❌) rather than blank, so the injury holds through the kickoff.
+      // injury icon (🩹/🩼/🦽) rather than blank, so the injury holds through the kickoff.
       game.goalAvatarIds.forEach((id) => {
         const pa = players.find((x) => x.id === id);
         if (pa) revertToBaseAvatar(pa);
@@ -644,6 +710,7 @@ const roomBuilder = async () => {
   };
 
   room.onPlayerBallKick = (p) => {
+    if (game) game.kickBallVel = null; // a new kick: nothing of ours rewrote the ball yet (Game.kickBallVelocity)
     // FIRST: a pending throw-in / corner / goal kick / free kick belongs to ONE team, and
     // Haxball's kick flag is global — so the side that conceded it could kick the restart
     // themselves (they're standing right where the ball is placed). Put the ball back and drop
@@ -672,6 +739,15 @@ const roomBuilder = async () => {
         // the ball mid-flight and turn the penalty into a free kick (src/superpower.ts).
         game.penaltyShotUntil = Date.now() + penaltyShotClaimBlockMs;
       }
+      // The set-piece "quicker ball" (corner/goal kick/free kick): applyRotation clears the flag, so read it here.
+      const quickBall = !!game.rotateNextKick;
+      // Rekick: this kick re-kicks a CORNER when the kick before it, in the same play (no restart since, which is
+      // what eventCounter counts), took one. A corner not yet taken has lastSetPiece without a taker, or with this
+      // kicker if he touched it first (handleLastTouch, which runs below).
+      const sp = game.lastSetPiece;
+      const cornerTake = quickBall && sp?.type === "corner" && (sp.takerId === null || sp.takerId === pp.id);
+      const rekickCorner = game.cornerTakeEvent === game.eventCounter;
+      game.cornerTakeEvent = cornerTake ? game.eventCounter : null;
       applyPowershot(game, pp);
       if (wasPenalty) {
         // An in-match penalty is a STRAIGHT shot: unlockPenaltyBall already ejected it at a fixed
@@ -684,15 +760,28 @@ const roomBuilder = async () => {
         game.ballRotation = { x: 0, y: 0, power: 0 };
       } else {
         applyRotation(game, p);
+        // Rekick: a dash kick leaves along the kick line without losing speed to a ball that came against it
+        // (src/rekick.ts) instead of the engine's plain sum; the first kick on a corner does too, but only on a ball
+        // faster than the kick, ramped in and scaled down (a dash kick on a corner ball takes the dash version).
+        // Other kicks are untouched, so a first-time touch back still kills a pass. Before the dash shot, which then
+        // finds the ball already on the kick line.
+        if (inDash(pp)) applyRekick(game, pp, false);
+        else if (rekickCorner) applyRekick(game, pp, true);
         // Dash shot: excess speed over a normal run transfers to the shot (power + curve).
         // Must run after applyRotation (fresh ballRotation, ball carries the kick impulse).
-        applyDashShot(game, pp);
+        // quickBall = the first kick of a corner, goal kick or free kick: a dash there gains pace at any angle.
+        applyDashShot(game, pp, quickBall);
+        // Injured: a weaker kick, by the injury's level — the push of this kick (on top of what the ball carried,
+        // ballPrev) cut to the level's share (src/injury.ts injuredKick). Last, so it cuts the final kick.
+        const hurt = injuredLevel(pp);
+        const kicked = hurt ? game.kickBallVelocity() : null;
+        if (hurt && kicked) game.setKickBallVel(injuredKick(hurt, { x: game.ballPrev?.vx ?? 0, y: game.ballPrev?.vy ?? 0 }, kicked));
       }
       handleLastTouch(game, pp);
       if (pp.activation > 20) {
         pp.activation = 0;
         // Clear the dash 👟 avatar on the kick — but ONLY if it's still the current avatar.
-        // A card (🟨) or injury (🩹/❌) set afterwards bumps avatarToken past dashAvatarToken,
+        // A card (🟨) or injury (🩹/🩼/🦽) set afterwards bumps avatarToken past dashAvatarToken,
         // so this doesn't wipe a live card.
         if (pp.avatarToken === pp.dashAvatarToken) {
           room.setPlayerAvatar(p.id, null);

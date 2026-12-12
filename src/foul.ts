@@ -15,8 +15,7 @@ import {
   accumJitterDown,
   accumJitterUp,
   foulAccumDecayPerSec,
-  mildInjurySec,
-  severeInjurySec,
+  injuryLevels,
   foulClaimStartWindowMs,
   foulClaimHoldMs,
   slideContactMargin,
@@ -32,22 +31,16 @@ import {
   foulBehindSatDiameters,
   foulBallTouchMargin,
   foulBallStrikeDelta,
+  ownBoxBallMult,
 } from "./settings";
-import { ballStruck, judgeDash, dashHardness, mutualCharge } from "./foulGeometry";
+import { ballStruck, judgeDash, dashHardness, mutualCharge, inPenaltyArea } from "./foulGeometry";
 import { sendMessage } from "./message";
 import { endMatch, teamName } from "./matchClock";
+import { ambulanceFrom, ownBoxForBall, stoppedCounter } from "./foulContext";
+import { INJURY_EMOJI, injuryDurationMs, injuryLevelFor, injuryShort, injuryWeight, pickInjuryName, type InjuryLevel } from "./injury";
 
-export const isPenalty = (victim: PlayerAugmented) => {
-  const positiveX = Math.abs(victim.fouledAt.x);
-  const isYInRange = Math.abs(victim.fouledAt.y) <= box.y;
-  const boxSide = victim.team == 1 ? 1 : -1;
-  const isInBox =
-    positiveX >= box.x &&
-    positiveX <= mapBounds.x &&
-    Math.sign(victim.fouledAt.x) === boxSide;
-  const result = isYInRange && isInBox;
-  return result;
-};
+// Fouled in the box he attacks — including carried past the goal line beside it (src/foulGeometry.ts inPenaltyArea).
+export const isPenalty = (victim: PlayerAugmented) => inPenaltyArea(victim.team, victim.fouledAt, box);
 
 // Runs each tick BEFORE handleBallTouch (see onGameTick), so a slider that hasn't yet played the
 // ball is still `sliding` when we evaluate a collision. This is the room I/O — sampling the ball,
@@ -162,6 +155,10 @@ export const checkFoul = async () => {
             slideFoulMinSpeed,
           ),
       });
+      // A placed in-match penalty (before the kick): the taker and the keeper can't foul each other. A dash into
+      // the keeper used to injure him, and an injured player can't dash (superpower.ts slide), so the taker could
+      // take away the save before shooting. Only while the ball is on the spot: once kicked, it is play again.
+      if (verdict === "foul" && nearest && isPenaltyDuel(p.id, nearest.id)) return;
       if (verdict === "playedBall") {
         aug.slidePlayedBall = true; // played the ball — the rest of this dash is clean
         return;
@@ -170,6 +167,14 @@ export const checkFoul = async () => {
         handleSlide(aug, toAug(nearest), vel);
       }
     });
+};
+
+// The penalty's taker and keeper (out.ts penalty(): game.penaltyRoles), while the ball is still on the spot.
+const isPenaltyDuel = (a: number, b: number): boolean => {
+  const r = game?.penaltyPin ? game.penaltyRoles : null;
+  if (!r) return false;
+  const roles = [r.takerId, r.keeperId];
+  return roles.includes(a) || roles.includes(b);
 };
 
 const clamp01 = (t: number) => (t < 0 ? 0 : t > 1 ? 1 : t);
@@ -200,27 +205,28 @@ const lastManFloor = (slider: PlayerAugmented): number | null => {
   return lerp(yellowThreshold, lastManMaxMult, clamp01(dist / lastManMaxDist));
 };
 
-// Apply an injury to the victim: a token-guarded injury avatar (so a card set afterwards
-// isn't wiped when this injury later expires — see slowdown.ts), a slowdown of the given
-// strength, and a fixed (deterministic) duration.
-const setInjury = (
-  victim: PlayerAugmented,
-  emoji: string,
-  durMs: number,
-  strength: number,
-) => {
+// Apply an injury of this level (src/injury.ts) to the victim: a token-guarded injury avatar (so a card set
+// afterwards isn't wiped when this injury later expires — see slowdown.ts), a slowdown of the level's strength scaled
+// by the contact power, a duration drawn inside the level's band, and a real injury name (told on a dash).
+const setInjury = (victim: PlayerAugmented, level: InjuryLevel, speedT: number, power: number) => {
+  const emoji = INJURY_EMOJI[level];
+  const durMs = injuryDurationMs(level, speedT);
   victim.injuryAvatarToken = ++victim.avatarToken;
   victim.injuryAvatar = emoji; // base avatar: transients revert to this while still injured
   room.setPlayerAvatar(victim.id, emoji);
-  victim.slowdown = strength;
+  victim.slowdown = injuryLevels[level].slow * power;
   victim.slowdownUntil = new Date().getTime() + durMs;
+  victim.injuryLevel = level;
+  victim.injuryName = pickInjuryName(level);
+  victim.injuryNoticeAt = 0;
 };
 
 // Slide-tackle resolution (2026-07-17 overhaul). Injuries and cards are DECOUPLED:
 //   • No-foul floor — a slide coasting at/below normal running speed (the slow tail of a
 //     dash) is NOT a foul at all.
-//   • Injury (deterministic, speed-only) is applied to the victim on EVERY foul: mild 🩹
-//     10–22s scaling with contact speed; severe ❌ 33–59s only on a straight red.
+//   • Injury is applied to the victim on EVERY foul, in three levels by what the foul weighs on the meter
+//     (src/injury.ts, 2026-12-05): 🩹 under a yellow, 🩼 a yellow or more (counts ≥ a yellow), 🦽 from
+//     injuryLevels.ambulance.from (counts ≥ its weight) — and always on a straight red.
 //   • Booking is driven by a persistent, decaying accumulation meter (`foulAccum`, 0→2Y). A
 //     foul adds a speed base × a distance-to-ball multiplier. Far + fast ⇒ base ≥ redThreshold
 //     ⇒ straight red (+ severe injury). Otherwise the (jittered) increment climbs the meter:
@@ -270,22 +276,25 @@ const handleSlide = (
   // (foulClaimActivation) must complete before this deadline — i.e. finish by start+hold.
   victim.canCallFoulUntil =
     new Date().getTime() + foulClaimStartWindowMs + foulClaimHoldMs;
-  sendMessage(
-    "Te hicieron falta. Podés reclamarla manteniendo x durante los próximos segundos.",
-    victim,
-  );
   const power = Math.max(speed * 0.6, 0.7); // slowdown-strength scale only
 
   if (severe) {
-    const durMs = lerp(severeInjurySec.min, severeInjurySec.max, speedT) * 1000;
-    setInjury(victim, "❌", durMs, 0.045 * power);
+    setInjury(victim, "ambulance", speedT, power);
     slider.foulAccum = Math.max(slider.foulAccum, redThreshold);
     slider.foulsMeter = Math.max(slider.foulsMeter, 2); // pending RED
   } else {
-    const durMs = lerp(mildInjurySec.min, mildInjurySec.max, speedT) * 1000;
-    setInjury(victim, "🩹", durMs, 0.032 * power);
+    // Where the ball was against the victim→fouler axis (s < 0: BEHIND the victim, away from the fouler — he wasn't
+    // going for the ball). Read by the from-behind floor and by "in his own box going for the ball".
+    const dx = sliderProps.x - victimProps.x;
+    const dy = sliderProps.y - victimProps.y;
+    const axisLen = Math.hypot(dx, dy);
+    const s =
+      axisLen > 0 ? ((ballPos.x - victimProps.x) * dx + (ballPos.y - victimProps.y) * dy) / axisLen : 0; // signed projection of (ball − victim) onto victim→fouler
+    const foulerTeam = slider.team as 1 | 2;
+    // IN HIS OWN BOX GOING FOR THE BALL (src/foulContext.ts): the penalty punishes it, so the card is softer.
+    const ownBox = ownBoxForBall(foulerTeam, victimProps, box, ballDist, s < 0);
     let increment =
-      foulPowerBase * (1 + randRange(-accumJitterDown, accumJitterUp));
+      foulPowerBase * (1 + randRange(-accumJitterDown, accumJitterUp)) * (ownBox ? ownBoxBallMult : 1);
     let floored = false;
     // Every floor below is a MINIMUM contribution for a particular kind of foul, combined via max().
     // `floored` — which turns an existing booking into a second yellow — is only set when a floor
@@ -317,18 +326,26 @@ const handleSlide = (
     // LAST-MAN floor: fouling as the last defender always contributes ≥ a yellow, scaling with
     // how isolated the last man is. Deliberately NOT speed-scaled — this one is about the position,
     // not the force, and it is the floor we want to keep biting.
+    // In his own box going for the ball, the last man stops at a yellow: no red for a denied chance when he went for it.
     const lastMan = lastManFloor(slider);
-    if (lastMan != null) applyFloor(lastMan);
-    // FROM-BEHIND floor: project the ball onto the victim→fouler axis. If it's BEHIND the victim
-    // (away from the fouler — the fouler wasn't going for the ball), always ≥ a yellow, ramping to
+    if (lastMan != null) applyFloor(ownBox ? Math.min(lastMan, yellowThreshold) : lastMan);
+    // STOPPED A COUNTER floor (src/foulContext.ts): ≥ a yellow, not speed-scaled — it's the situation, like the last man.
+    const ballDisc = room.getDiscProperties(0);
+    const counter = stoppedCounter({
+      foulerTeam,
+      foulerId: slider.id,
+      victimAt: victimProps,
+      victimVel: { x: victimProps.xspeed, y: victimProps.yspeed },
+      ball: ballPos,
+      ballVel: ballDisc ? { x: ballDisc.xspeed, y: ballDisc.yspeed } : { x: 0, y: 0 },
+      players: room.getPlayerList().filter((p) => p.team === 1 || p.team === 2).map((p) => ({ id: p.id, team: p.team, at: p.position })),
+      wonBy: game?.possessionWon ?? null,
+      now: Date.now(),
+    });
+    if (counter) applyFloor(yellowThreshold);
+    // FROM-BEHIND floor: the ball BEHIND the victim (s < 0, above): always ≥ a yellow, ramping to
     // foulBehindMaxMult by foulBehindSatDiameters player-diameters behind.
-    const dx = sliderProps.x - victimProps.x;
-    const dy = sliderProps.y - victimProps.y;
-    const axisLen = Math.hypot(dx, dy);
     if (axisLen > 0) {
-      const s =
-        ((ballPos.x - victimProps.x) * dx + (ballPos.y - victimProps.y) * dy) /
-        axisLen; // signed projection of (ball − victim) onto victim→fouler
       if (s < 0) {
         const diameter = 2 * defaults.playerRadius;
         const t = clamp01(-s / (foulBehindSatDiameters * diameter));
@@ -338,6 +355,14 @@ const handleSlide = (
         applyFloor(speedT * lerp(yellowThreshold, foulBehindMaxMult, t));
       }
     }
+    // THE INJURY LEVEL (src/injury.ts): from what this foul weighs, floors included. 🩼 counts at least a yellow and
+    // 🦽 at least injuryLevels.ambulance.weight — and both, being a yellow's worth, make a booked player's second
+    // yellow (`floored`), the same as a floor that guarantees one.
+    // The 🦽 bar rises with the distance from the fouler's own goal (src/foulContext.ts ambulanceFrom).
+    const level = injuryLevelFor(increment, false, ambulanceFrom(foulerTeam, victimProps));
+    increment = injuryWeight(increment, level);
+    if (level !== "bandAid") floored = true;
+    setInjury(victim, level, speedT, power);
     slider.foulAccum += increment;
     // A guaranteed-yellow (floored) foul while ALREADY booked = second yellow = red, even if the
     // decaying meter had dropped back under the red threshold.
@@ -351,13 +376,17 @@ const handleSlide = (
     }
     // A DIRECT red — this foul pushed the fouler to a red with NO yellow shown yet (agresión sin
     // pelota, announced as a straight 🟥, not a 🟨🟨) — ALWAYS leaves the victim in the HEAVY injury
-    // state (❌), like the severe branch. So upgrade the mild 🩹 set above. `cardsAnnounced < 1.5`
+    // state (🦽), like the severe branch. So upgrade a lighter one set above. `cardsAnnounced < 1.5`
     // mirrors announceCards' `secondYellow` test, so the injury and the red-card call always agree.
-    if (slider.foulsMeter >= 2 && slider.cardsAnnounced < 1.5) {
-      const sevMs = lerp(severeInjurySec.min, severeInjurySec.max, speedT) * 1000;
-      setInjury(victim, "❌", sevMs, 0.045 * power);
+    if (slider.foulsMeter >= 2 && slider.cardsAnnounced < 1.5 && level !== "ambulance") {
+      setInjury(victim, "ambulance", speedT, power);
     }
   }
+  // Told once, with the injury it left: "Te hicieron falta (🩹 golpe en el tobillo, 12 s). …"
+  sendMessage(
+    `Te hicieron falta (${injuryShort(victim.injuryLevel ?? "bandAid", victim.injuryName, victim.slowdownUntil - Date.now())}). Podés reclamarla manteniendo x durante los próximos segundos.`,
+    victim,
+  );
 };
 
 // Bleed the booking accumulation down over time: a player sitting just under a yellow drains

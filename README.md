@@ -33,7 +33,7 @@ cd rs6v6-haxgol
 npm install
 ```
 
-1. Sacá un token en https://www.haxball.com/headlesstoken (dura unos minutos, así que sacalo justo antes de arrancar).
+1. Sacá un token en https://www.haxball.com/headlesstoken.
 2. Pegalo en un archivo `token.txt` en la carpeta del proyecto (una sola línea). También podés usar la variable de entorno `HAXBALL_TOKEN`.
 3. Arrancá la sala:
 
@@ -57,26 +57,38 @@ los jugadores a los equipos y arrancá el partido desde el menú de Haxball.
 ### Las reglas
 
 **Dash (barrida).** Mantené **X** (patear) apretado un momento y salís disparado en la dirección en la
-que te movés. Después de un dash quedás un par de segundos más lento, y el próximo recién lo tenés a
-los 17 segundos (⏳ te avisa cuánto falta). Si pateás la pelota en pleno dash, la velocidad extra pasa
-al tiro: sale más fuerte y con más efecto.
+que te movés. Sólo sale si te estás moviendo: quieto, la carga espera hasta que arranques (con X todavía
+apretado). Después de un dash quedás un par de segundos más lento, y el próximo recién lo tenés a los 17
+segundos (⏳ te avisa cuánto falta). Si pateás la pelota en pleno dash, la velocidad extra pasa al tiro:
+sale más fuerte y con más efecto; si la mandás para el lado contrario al que ibas, sale más floja. Una
+pelota que te viene de frente no le quita velocidad a la patada de un dash. En la primera patada de un
+córner, saque de arco o tiro libre, el dash suma velocidad salga para donde salga.
 
 **Faltas.** Un dash que choca a un rival yendo hacia él, más rápido que corriendo, y **sin haber tocado
 antes la pelota**, es falta. Si jugaste la pelota primero, el resto del dash está limpio. Si estabas más
 cerca de la pelota que del rival, sólo es falta si lo chocás fuerte y de frente. Un choque entre dos que
 se barren a la vez no es falta de nadie.
-- El que recibe la falta queda **lesionado** (🩹, más lento entre 10 y 22 segundos según la fuerza del
-  golpe; ❌ entre 33 y 59 segundos si fue de roja directa).
+- El que recibe la falta queda **lesionado**, más lento, en tres niveles según lo que pesó la falta:
+  🩹 (8 a 20 segundos), 🩼 (20 a 38; cuenta por lo menos como amarilla) y 🦽 (33 a 58; casi una roja, y
+  siempre en una roja directa). Lejos del arco del que hizo la falta, el 🦽 cuesta más. Al recibirla te
+  dice qué lesión es y cuánto dura, y si intentás un dash lesionado te lo recuerda.
+- **Lesionado** no podés hacer dash, tus patadas salen más flojas (más cuanto peor la lesión) y no cargás
+  el powershot.
 - **Ley de ventaja:** el partido sigue. El que recibió la falta puede **reclamarla** manteniendo **X**
   durante los próximos segundos: se cobra tiro libre, o **penal** si fue dentro del área. Si no la
   reclama, se sigue jugando. Una falta bien reclamada anula un lateral, córner o saque de arco pendiente.
+  Una falta pasada la línea de fondo al lado del arco, dentro del ancho del área, también es penal.
 
 **Tarjetas.** Cada falta suma a un medidor que baja solo con el tiempo (en un partido entero de juego
-limpio vuelve a cero). Al llegar a 1 es **amarilla 🟨**, a 2 es **roja 🟥** (segunda amarilla). Lo que
+limpio vuelve a cero). Al llegar a 0,95 es **amarilla 🟨**, a 2 es **roja 🟥** (segunda amarilla). Lo que
 suma cada falta depende de:
 - la **velocidad** del choque y la **distancia a la pelota** (una barrida fuerte lejos de la pelota puede
   ser roja directa);
 - **último hombre**: si sos el último defensor, la falta es por lo menos amarilla;
+- **cortar un contragolpe**: si el rival recién recuperó la pelota y sale de contra, la falta es por lo
+  menos amarilla;
+- **en tu propia área yendo a la pelota**: suma menos, y como último hombre no pasa de amarilla (ya se
+  cobra el penal);
 - **de atrás**: si la pelota estaba detrás del rival, la falta suma más cuanto más fuerte;
 - un poco de azar, así que no todas las faltas iguales terminan igual.
 
@@ -86,7 +98,9 @@ Salir y volver a entrar no borra una tarjeta dentro del mismo partido.
 
 **Pelota afuera.** Lateral, saque de arco y córner se ejecutan **sólo por el equipo que corresponde**: si
 la patea el otro, vuelve a su lugar. En el lateral los rivales quedan detrás de una línea; en el saque de
-arco, fuera del área; en el córner, fuera de un círculo. Si no se saca a tiempo (la pelota empieza a
+arco, fuera del área; en el córner, fuera de un círculo. Cerca de una esquina, la diagonal que pasa por la
+esquina de la cancha decide si salió por el fondo (córner o saque de arco) o por el costado (lateral); un
+lateral que sale ahí se saca desde la línea, a la distancia de un córner. Si no se saca a tiempo (la pelota empieza a
 titilar a los 6 segundos), el lateral pasa al otro equipo y el saque de arco se vuelve córner. Si tenías X
 apretado cuando la pelota se acomodó, con esa patada no sale: soltá y volvé a apretar (vale para toda
 pelota parada, también tiros libres y penales); un dash que venía en marcha se frena ahí.
@@ -99,22 +113,25 @@ querer. La primera patada de un córner, saque de arco, tiro libre o penal sale 
 
 **Penales.** Patea el compañero más cerca del punto penal; ataja el rival más cerca de su arco. El resto
 queda fuera del área. El tiro sale derecho y a velocidad fija: apuntás con el ángulo con el que llegás a
-la pelota. Si el que patea o el arquero se va, lo reemplaza el compañero más cercano.
+la pelota. Antes de que se patee, el que patea y el arquero no se pueden hacer falta. Si el que patea o el
+arquero se va, lo reemplaza el compañero más cercano.
 
 **Powershot (bomba).** Mantené la pelota pegada 2 segundos y se carga (🔋). La próxima patada sale mucho
 más fuerte, pero frena antes que un tiro normal. Si te alejás de la pelota se pierde la carga (🪫), y si
 la patea otro no le sirve.
 
 **Efecto.** Cada patada toma efecto según cómo te estás moviendo: la pelota se curva hacia el lado
-contrario de tu movimiento.
+contrario de tu movimiento, y se va perdiendo igual en todas las patadas.
 
 **Tiempo.** Tiempo reglamentario de `matchMinutes` (5 por defecto). Después se anuncia el **tiempo
 agregado** (2/5 del tiempo que la pelota estuvo parada). Cumplido el agregado, el partido termina en la
 **próxima pelota parada o cuando la pelota cruza la mitad de cancha**. **Última jugada:** si en ese
 momento hay una pelota parada pendiente para un equipo que va perdiendo o empatando, se la deja ejecutar
 y el partido termina en la siguiente parada. **Un penal siempre se patea:** cobrado antes o después de
-cumplido el tiempo, vaya ganando quien vaya, es la última jugada y se juega hasta la parada siguiente; y
-si hay una falta en el área todavía por reclamar, el final espera a que se reclame. Un empate queda empate.
+cumplido el tiempo, vaya ganando quien vaya, es la última jugada y se juega hasta la parada siguiente.
+**Falta en el área en la última jugada:** cumplido el tiempo, no hace falta reclamarla. La jugada sigue
+(ley de ventaja), y en la parada que terminaría el partido, si todavía se podía reclamar, el árbitro cobra
+el penal en vez del final. Una sola vez. Un empate queda empate.
 
 **Offside.** Desactivado por defecto (la sala de HaxGOL juega sin offside). Se activa en `config.ts`.
 
@@ -189,7 +206,7 @@ cd rs6v6-haxgol
 npm install
 ```
 
-1. Get a token at https://www.haxball.com/headlesstoken (it expires within minutes, so get it right before starting).
+1. Get a token at https://www.haxball.com/headlesstoken.
 2. Paste it into a `token.txt` file in the project folder (a single line), or set the `HAXBALL_TOKEN` environment variable.
 3. Start the room:
 
@@ -213,20 +230,32 @@ start the match from Haxball's menu.
 
 **Dash (slide).** Hold **X** (kick) for a moment and you burst in the direction you're moving. After a
 dash you're slower for a couple of seconds, and the next one is available after 17 seconds (⏳ tells you
-how long). Kicking the ball mid-dash transfers the extra speed into the shot: harder and with more curve.
+how long). It only fires while you're moving: standing still, the charge waits until you move (X still
+held). Kicking the ball mid-dash transfers the extra speed into the shot: harder and with more curve; sent
+back against your run, it comes out weaker. A ball coming at you doesn't take pace off a dash kick. On the
+first kick of a corner, goal kick or free kick, the dash adds pace whatever the angle.
 
 **Fouls.** A dash that hits an opponent while closing on him, faster than a run, and **without playing
 the ball first**, is a foul. Played the ball first? The rest of the dash is clean. Nearer the ball than
 the man? Only a hard, head-on hit is a foul. Two players dashing into each other is nobody's foul.
-- The fouled player is **injured** (🩹, slowed 10–22 s depending on the impact; ❌ 33–59 s on a straight red).
+- The fouled player is **injured** (slowed), in three levels by what the foul weighed: 🩹 (8–20 s), 🩼
+  (20–38 s; counts as at least a yellow) and 🦽 (33–58 s; almost a red, and always on a straight red). Far
+  from the fouler's own goal a 🦽 takes more. You're told the injury and how long it lasts, and reminded
+  if you try to dash while injured.
+- **Injured** you can't dash, your kicks are weaker (the worse the injury, the weaker) and you can't charge
+  the powershot.
 - **Advantage:** play goes on. The fouled player can **claim** it by holding **X** in the next few
   seconds: a free kick, or a **penalty** inside the box. Unclaimed, play continues. A claimed foul
-  overrides a pending throw-in, corner or goal kick.
+  overrides a pending throw-in, corner or goal kick. A foul past the goal line beside the goal, within
+  the box's width, is a penalty too.
 
 **Cards.** Each foul adds to a meter that drains by itself over time (a full match of clean play empties
-it). At 1 it's a **yellow 🟨**, at 2 a **red 🟥** (second yellow). What each foul adds depends on:
+it). At 0.95 it's a **yellow 🟨**, at 2 a **red 🟥** (second yellow). What each foul adds depends on:
 - the **impact speed** and the **distance to the ball** (a hard slide far from the ball can be a straight red);
 - **last man**: fouling as the last defender is at least a yellow;
+- **stopping a counter**: fouling a player whose team just won the ball and is breaking is at least a yellow;
+- **in your own box going for the ball**: it weighs less, and as last man it stops at a yellow (the
+  penalty is the punishment);
 - **from behind**: if the ball was behind the victim, the foul weighs more the harder it is;
 - a little randomness, so identical fouls don't always end the same.
 
@@ -236,7 +265,9 @@ doesn't wipe a card within the same match.
 
 **Ball out.** Throw-ins, goal kicks and corners can **only be taken by the awarded team**: if the other
 side kicks it, it goes back to its spot. Opponents are kept behind a line (throw-in), out of the box (goal
-kick) or out of a circle (corner). Not taken in time (the ball starts flashing at 6 s)? The throw-in goes
+kick) or out of a circle (corner). Near a corner, the diagonal through the pitch's corner decides whether
+it went out over the end line (corner or goal kick) or the sideline (throw-in); a throw-in given there is
+taken from the sideline, a corner's distance in. Not taken in time (the ball starts flashing at 6 s)? The throw-in goes
 to the other team and the goal kick becomes a corner. If you were already holding X when the ball was
 placed, that kick doesn't take it: let go and press again (any set piece, free kicks and penalties too); a
 dash still running at that moment stops dead.
@@ -248,21 +279,24 @@ kick or penalty is quicker and curls more (not a throw-in's). A goal straight fr
 the taker) has no assist.
 
 **Penalties.** The team-mate nearest the spot takes it; the opponent nearest his goal keeps. Everyone else
-stays out of the box. The shot is straight at a fixed speed: you aim with your approach angle. If the
-taker or keeper leaves, the nearest team-mate takes over.
+stays out of the box. The shot is straight at a fixed speed: you aim with your approach angle. Before the
+kick, the taker and the keeper can't foul each other. If the taker or keeper leaves, the nearest team-mate
+takes over.
 
 **Powershot.** Keep the ball glued to you for 2 seconds and it charges (🔋). Your next kick is much
 harder, but it slows down sooner than a normal shot. Drift away from the ball and the charge is lost (🪫);
 anyone else kicking it gets no boost.
 
-**Curve.** Every kick takes spin from how you're moving: the ball curls away from your direction of travel.
+**Curve.** Every kick takes spin from how you're moving: the ball curls away from your direction of travel, and the curve fades the same way on every kick.
 
 **Time.** Regular time of `matchMinutes` (5 by default). Then **added time** is announced (2/5 of the time
 the ball was dead). Once it's up, the match ends at the **next stoppage or when the ball crosses the
 halfway line**. **Last play:** if a set piece is pending at that moment for a team that is losing or
 level, it's played and the match ends at the following stoppage. **A penalty is always taken:** called
-before or after time is up, whoever is winning, it's the last play and runs to the following stoppage; and
-while a foul in the box can still be claimed, full time waits for it. A draw stays a draw.
+before or after time is up, whoever is winning, it's the last play and runs to the following stoppage.
+**A box foul on the last play:** after time up it needs no claim. Play goes on (advantage), and at the
+stoppage that would end the match, if it could still be claimed, the referee gives the penalty instead of
+full time. Only once. A draw stays a draw.
 
 **Offside.** Off by default (HaxGOL plays without offside). Enable it in `config.ts`.
 

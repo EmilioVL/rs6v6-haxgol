@@ -2,6 +2,8 @@ import { room, Game, game, players } from "../index";
 import { regularTimeSec } from "./settings";
 import { sendMessage, sendImportant } from "./message";
 import { isPenalty, showCardsAtWhistle } from "./foul";
+import { awardPenalty } from "./superpower";
+import { lastPlayPenaltyVictim } from "./lastPlay";
 
 // Team display names for referee messages.
 export const teamName = (t: 1 | 2) => (t === 1 ? "Rojo" : "Azul");
@@ -82,21 +84,36 @@ export const updateMatchClock = (g: Game) => {
     // stoppage: one called after time up was never taken, and a box foul still being claimed was cut
     // short by the ball going out or crossing the halfway line. Now a penalty pending — called before or
     // after time up, for either team — is granted and played out to the next stoppage like any last
-    // play, and while a foul in the box can still be claimed the whistle waits for that window. The
-    // halfway mark isn't moved meanwhile, so a crossing during the wait still ends it afterwards.
+    // play.
+    //
+    // NO CLAIM NEEDED ON THE LAST PLAY: a box foul after time up used to wait for the victim to hold X and claim
+    // it — while the save, the rebound and the ball going out ended the match first. Now the referee gives it
+    // himself, without the claim: the penalty is the last play. Only one: a foul after the last-play penalty isn't
+    // another. ...BUT ONLY AT THE STOPPAGE: the advantage still applies. The foul doesn't stop the play; when the
+    // ball goes out or crosses the halfway line (what would end the match), the penalty is given INSTEAD of the end
+    // if the foul's claim window is still open. Window gone by then → the match ends as usual.
+    const lastPlayPenalty = (): boolean => {
+      const victim = lastPlayPenaltyVictim(players, Date.now(), g.lastPlayPenalty, isPenalty, (p) => !!room.getPlayer(p.id));
+      if (!victim) return false;
+      sendMessage(victim.fouledBy ? `⏱️ Falta de ${victim.fouledBy} a ${victim.name} en el área: penal.` : `⏱️ Falta a ${victim.name} en el área: penal.`);
+      if (!g.inPlay) g.animation = false; // the ball went out: the penalty supersedes that restart
+      awardPenalty(g, victim);
+      return true; // next tick grants it as the last play (below)
+    };
     if (g.finalPlayState !== "granted") {
       if (g.penaltyPin && g.awaitingKickTeam) {
         g.finalPlayState = "granted";
+        g.lastPlayPenalty = true;
         sendMessage(`⏱️ Última jugada: penal para ${teamName(g.awaitingKickTeam)}.`);
         return;
       }
-      const t = Date.now();
-      if (players.some((p) => (p.team === 1 || p.team === 2) && p.canCallFoulUntil > t && isPenalty(p))) return;
     }
 
     if (g.finalPlayState === "none") {
-      // No last play was granted → end at the next stoppage (ball out OR mid-line cross).
+      // No last play was granted → end at the next stoppage (ball out OR mid-line cross), unless a box foul's
+      // window is still open: then that stoppage is the penalty.
       if (crossedMid || !g.inPlay) {
+        if (lastPlayPenalty()) return;
         finish();
         return;
       }
@@ -105,8 +122,9 @@ export const updateMatchClock = (g: Game) => {
       // end at its next stoppage.
       if (g.inPlay) g.finalPlayState = "live";
     } else {
-      // "live": the granted play is on — end at its next stoppage.
+      // "live": the granted play is on — end at its next stoppage (or, the same, give the box foul still open).
       if (!g.inPlay || crossedMid) {
+        if (lastPlayPenalty()) return;
         finish();
         return;
       }

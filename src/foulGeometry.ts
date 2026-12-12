@@ -259,3 +259,16 @@ export const judgeDash = (
  * The 6.4 the raw comparison carries is slack in the BALL's favour, which is the direction this
  * whole rule wants. Leave it raw.
  */
+
+/* WAS THE FOUL IN THE BOX? — the spot is where the FOULED player stood (his centre). `team` = his team:
+ * red (1) attacks +x, so a red player fouled at x ≥ box.x is in the box he attacks; blue, at x ≤ −box.x.
+ *
+ * A spot past the goal line (|x| > mapBounds.x) used to be outside the box: a player carried over the line by his
+ * own run and fouled there — beside the post, ball still in play — got a FREE KICK, which freeKick then clamped back
+ * onto the pitch, inside the box. As in football, a foul off the pitch is judged at the nearest point of the
+ * boundary: past the goal line counts as on it, so beside the goal and within the box's width it is a penalty.
+ */
+export const inPenaltyArea = (team: number, at: Vec, box: Vec): boolean => {
+  const attacking = team === 1 ? 1 : -1;
+  return Math.sign(at.x) === attacking && Math.abs(at.x) >= box.x && Math.abs(at.y) <= box.y;
+};

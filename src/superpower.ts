@@ -1,19 +1,37 @@
-import { toAug, room, players, PlayerAugmented, Game, revertToBaseAvatar } from "../index";
+import { toAug, room, players, PlayerAugmented, Game, revertToBaseAvatar, inDash } from "../index";
 import { sendMessage, sendReminder } from "./message";
 import { freeKick, penalty } from "./out";
 import { handleLastTouch } from "./offside";
 import {
   defaults,
   slideChargeThreshold,
+  injuryNoticeEveryMs,
   slideSpeedMultiplier,
+  slideMinSpeed,
+  slideDurationMs,
   dashShotEnabled,
   dashShotBaseSpeed,
   dashShotPowerFactor,
   dashShotSpinFactor,
+  dashShotAgainstFactor,
   foulClaimActivation,
+  rekickEnabled,
+  rekickOpposedTax,
+  rekickCornerRamp,
+  rekickCornerPower,
 } from "./settings";
+import { rekickVelocity, cornerRekickVelocity } from "./rekick";
 import { sleep } from "./utils";
 import { isPenalty } from "./foul";
+import { currentInjury } from "./injury";
+
+// A box foul turned into a penalty: by the victim's claim (below), or by the referee himself on the last play
+// (matchClock.ts, after time up). The claim window closes so it can't be claimed twice.
+export const awardPenalty = (game: Game, pp: PlayerAugmented) => {
+  penalty(game, pp.team, { ...pp.fouledAt });
+  pp.activation = 0;
+  pp.canCallFoulUntil = 0;
+};
 
 export const checkAllX = (game: Game) => {
   players
@@ -56,9 +74,7 @@ export const checkAllX = (game: Game) => {
           }
           sendMessage(pp.fouledBy ? `${pp.name} reclamó la falta de ${pp.fouledBy}.` : `${pp.name} reclamó la falta.`);
           if (isPenalty(pp)) {
-            penalty(game, pp.team, { ...pp.fouledAt });
-            pp.activation = 0;
-            pp.canCallFoulUntil = 0;
+            awardPenalty(game, pp);
             return;
           }
           freeKick(game, pp.team, pp.fouledAt);
@@ -67,7 +83,22 @@ export const checkAllX = (game: Game) => {
           return;
         }
         if (pp.slowdown && new Date().getTime() > pp.canCallFoulUntil) {
-          pp.activation = 0;
+          // INJURED and holding X to dash (2026-12-05): tell him which injury and how long is left — once per hold and
+          // at most every injuryNoticeEveryMs, so a held or mashed X doesn't flood his chat. A plain kick (a short
+          // press) never reaches the charge. The post-dash recovery isn't an injury: it resets as before.
+          const hurt = currentInjury(pp);
+          if (!hurt) {
+            pp.activation = 0;
+            return;
+          }
+          if (!pp.slideUsed && pp.activation > slideChargeThreshold) {
+            pp.slideUsed = true; // one notice per hold (released → slideUsed false, below)
+            const now = Date.now();
+            if (now - pp.injuryNoticeAt >= injuryNoticeEveryMs) {
+              pp.injuryNoticeAt = now;
+              sendReminder(hurt, pp);
+            }
+          }
           return;
         }
         // Slide fires while X is still held, once the charge threshold is
@@ -79,7 +110,12 @@ export const checkAllX = (game: Game) => {
         // Skip entirely for a SLOWED (fouled) player: they can't slide anyway (slide()
         // early-returns on slowdown), and letting this fire would reset their activation at
         // slideChargeThreshold and interrupt the ~1s foul-claim hold.
-        if (!pp.slowdown && !pp.slideUsed && pp.activation > slideChargeThreshold) {
+        // Charged but standing (or nearly): the dash would launch nothing, so the hold just WAITS — still charged, nothing
+        // spent — and fires on the first batch he's moving at slideMinSpeed, X still down. On cooldown it goes through to
+        // slide() anyway, for the ⏳ reminder.
+        const tooSlow =
+          Math.hypot(props.xspeed, props.yspeed) < slideMinSpeed && pp.cooldownUntil <= new Date().getTime();
+        if (!pp.slowdown && !pp.slideUsed && pp.activation > slideChargeThreshold && !tooSlow) {
           pp.slideUsed = true;
           pp.activation = 0;
           slide(game, pp);
@@ -96,39 +132,84 @@ export const checkAllX = (game: Game) => {
 // Dash shot. On a real kick (called from onPlayerBallKick, AFTER applyRotation so the
 // ball carries the kick impulse and game.ballRotation is fresh) while moving faster than
 // a normal run — only possible mid-dash — the EXCESS velocity transfers to the ball like
-// a real strike: its component along the shot line adds speed (aim preserved), its
+// a real strike: its component along the shot line adds speed (aim preserved) — or, on a
+// dash kick sent against the dash, takes it off (dashShotAgainstFactor) — its
 // component across the shot line amplifies the curve applyRotation just computed (whose
 // gravity already points opposite the player's motion, so a perpendicular swipe bends
 // sideways). At/below dashShotBaseSpeed this is a no-op, so ordinary kicks are untouched.
 // Detects the dash by pure speed (not p.sliding, which handleBallTouch clears on contact
 // before the kick can fire — a dribble-into-dash would never register via the flag).
-export const applyDashShot = (game: Game, p: PlayerAugmented) => {
+//
+// `setPiece`: the first kick of a powered restart (corner, goal kick, free kick — the "quicker ball"). There a dash kick
+// gains pace from the WHOLE excess, whatever the angle, not just its part along the shot: a pure tangent swipe still
+// comes out faster (on top of the light set-piece ball), and keeps its spin. Past the tangent (kicked back against the
+// dash) it blends into the usual take-off: perp + par runs from +excess at 90° to −excess at 180°, so no jump anywhere.
+export const applyDashShot = (game: Game, p: PlayerAugmented, setPiece = false) => {
   if (!dashShotEnabled) return; // feature flag off → every kick behaves exactly as before
   const props = room.getPlayerDiscProperties(p.id);
   if (!props) return;
   const speed = Math.hypot(props.xspeed, props.yspeed);
   const excess = speed - dashShotBaseSpeed;
   if (excess <= 0) return; // at/below run speed → identical to a normal kick
-  const ball = room.getDiscProperties(0);
+  const ball = game.kickBallVelocity(); // after applyRekick's rewrite, which a plain read wouldn't see yet
   if (!ball) return;
-  const ballSpeed = Math.hypot(ball.xspeed, ball.yspeed);
+  const ballSpeed = Math.hypot(ball.x, ball.y);
   if (ballSpeed < 0.1) return; // degenerate: no outgoing direction to work with
-  const ux = ball.xspeed / ballSpeed;
-  const uy = ball.yspeed / ballSpeed;
+  const ux = ball.x / ballSpeed;
+  const uy = ball.y / ballSpeed;
   const ex = props.xspeed * (excess / speed);
   const ey = props.yspeed * (excess / speed);
   const par = ex * ux + ey * uy; // excess aligned with the shot → power
   const perp = Math.abs(ex * uy - ey * ux); // excess across the shot → spin
-  if (par > 0) {
-    room.setDiscProperties(0, {
-      xspeed: ball.xspeed + ux * dashShotPowerFactor * par,
-      yspeed: ball.yspeed + uy * dashShotPowerFactor * par,
+  if (setPiece && inDash(p)) {
+    const gain = par >= 0 ? excess : perp + par; // = excess at 90°, so both halves meet
+    const faster = Math.max(0, ballSpeed + dashShotPowerFactor * gain); // floored at a standing ball, never turned around
+    game.setKickBallVel({ x: ux * faster, y: uy * faster });
+  } else if (par > 0) {
+    game.setKickBallVel({
+      x: ball.x + ux * dashShotPowerFactor * par,
+      y: ball.y + uy * dashShotPowerFactor * par,
     });
+  } else if (par < 0 && inDash(p)) {
+    // Kicked against the dash (dashing away from where the ball goes): that excess comes OFF the shot. Only on a
+    // real dash kick — the ones applyRekick already lifted to at least a normal kick — so a shoved player is never
+    // docked. Floored at a standing ball, never turned around.
+    const slower = Math.max(0, ballSpeed + dashShotAgainstFactor * par);
+    game.setKickBallVel({ x: ux * slower, y: uy * slower });
   }
   if (perp > 0.01 && game.ballRotation.power > 0) {
     game.ballRotation.power += dashShotSpinFactor * perp;
     writeBallRotation(game); // re-stamp the amplified curve on the kick tick itself
   }
+};
+
+// Rekick (src/rekick.ts). Called from onPlayerBallKick for a dash kick or the first kick after a corner
+// take, after applyPowershot (whose take-back of a stolen charge must already be in the ball's speed) and
+// BEFORE applyDashShot (which then finds the ball on the kick line and adds its full excess). The kick line
+// is the engine's own: kicker's centre → ball's centre, both still where the kick found them. The incoming
+// velocity is ballPrev — captured at the end of the last tick, nothing touches the ball before this tick's
+// kick — and what the kick added is the change along that line (powershot boost included). `corner`: the corner
+// rebound's version (only on a ball faster than the kick, ramped in, scaled down); otherwise the dash one.
+export const applyRekick = (game: Game, p: PlayerAugmented, corner: boolean) => {
+  if (!rekickEnabled || !game.ballPrev) return;
+  const props = room.getPlayerDiscProperties(p.id);
+  const ball = room.getDiscProperties(0);
+  const out = game.kickBallVelocity(); // a stolen powershot already taken back (applyPowershot) counts
+  if (!props || !ball || !out) return;
+  const dx = ball.x - props.x;
+  const dy = ball.y - props.y;
+  const d = Math.hypot(dx, dy);
+  if (d < 1e-6) return;
+  const nx = dx / d;
+  const ny = dy / d;
+  const vIn = { x: game.ballPrev.vx, y: game.ballPrev.vy };
+  const j = (out.x - vIn.x) * nx + (out.y - vIn.y) * ny;
+  if (j <= 0) return;
+  const kick = { x: nx * j, y: ny * j };
+  const v = corner
+    ? cornerRekickVelocity(vIn, kick, rekickOpposedTax, rekickCornerRamp, rekickCornerPower)
+    : rekickVelocity(vIn, kick, rekickOpposedTax);
+  if (v) game.setKickBallVel(v);
 };
 
 const slide = async (game: Game, p: PlayerAugmented) => {
@@ -168,14 +249,21 @@ const slide = async (game: Game, p: PlayerAugmented) => {
     p.cooldownUntil = new Date().getTime() + 3000;
   }
   p.sliding = true;
-  await sleep(900);
+  // The dash's start: every kick and touch inside it counts as a dash kick (index.ts inDash), however slow he is by then.
+  p.dashStartedAt = Date.now();
+  await sleep(slideDurationMs);
   p.sliding = false;
-  p.slowdown = 0.13;
-  p.slowdownUntil = new Date().getTime() + 2500; // post-dash slow recovery (also how long the 👟 shows)
+  const recoverUntil = new Date().getTime() + 2500; // post-dash slow recovery (also how long the 👟 shows)
+  // An injury taken DURING the dash (fouled by another dasher) that outlasts the recovery stands: overwriting it used to
+  // cut a 10–59 s injury down to 2.5 s (and clear its 🩹/🩼/🦽 with it). The recovery only replaces a shorter slowdown.
+  if (!(p.slowdown && p.slowdownUntil > recoverUntil)) {
+    p.slowdown = 0.13;
+    p.slowdownUntil = recoverUntil;
+  }
   // Show the 👟 through the slide AND the brief recovery, clearing it the moment the player
   // regains normal movement (the recovery slowdown ends) — NOT for the whole dash cooldown. A
   // per-tick sweep (clearExpiredDashIcons) reverts it, so a stranded icon can't survive.
-  p.dashIconUntil = p.slowdownUntil;
+  p.dashIconUntil = recoverUntil;
 };
 
 // Per-tick sweep: once a player regains normal movement after a slide (dashIconUntil = the

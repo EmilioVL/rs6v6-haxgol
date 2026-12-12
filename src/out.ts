@@ -6,7 +6,9 @@ import {
   colors,
   secondBallId,
   setPieceFieldMargin,
+  pitchCorner,
 } from "./settings";
+import { outLine } from "./outLine";
 import { sleep } from "./utils";
 import { pausePulse } from "./pause";
 import { sendReminder, sendMessage } from "./message";
@@ -78,12 +80,11 @@ export const handleBallOutOfBounds = (game: Game) => {
   }
   const ball = room.getDiscProperties(0);
   const lastTouchTeamId = game.lastTouch?.byPlayer.team;
-  // LEFT and RIGHT BORDER, but not in GOAL. The WHOLE ball must be past the goal line (its
-  // near edge over the line), not just its centre — so a ball sitting on the line stays in.
-  if (
-    Math.abs(ball.x) > mapBounds.x + defaults.ballRadius &&
-    Math.abs(ball.y) > goals.y
-  ) {
+  // Which line it went out over, if any (src/outLine.ts): end line = the WHOLE ball past it and not in the
+  // goal; sideline = past mapBounds.y; near a corner, the 135° line through the pitch's corner decides.
+  const line = outLine(ball.x, ball.y, { bounds: mapBounds, corner: pitchCorner, goalY: goals.y, radius: defaults.ballRadius });
+  // LEFT and RIGHT BORDER, but not in GOAL.
+  if (line === "end") {
     throwFakeBall(ball);
     if (ball.x < 0) {
       // LEFT BORDER
@@ -103,7 +104,7 @@ export const handleBallOutOfBounds = (game: Game) => {
   }
   // UPPER and LOWER BORDER
   //if (Math.abs(ball.x) > mapBounds.x && Math.abs(ball.y) > goals.y) {
-  else if (Math.abs(ball.y) > mapBounds.y && Math.abs(ball.x) < mapBounds.x) {
+  else if (line === "side") {
     throwFakeBall(ball);
     throwIn(game, lastTouchTeamId == 1 ? 2 : 1, ball);
   }
@@ -231,7 +232,9 @@ const throwIn = async (
   game.skipOffsideCheck = true;
   game.rotateNextKick = false; // R20: outballs use a normal (not "quicker") ball; set before throwRealBall (now synchronous)
   const savedEventCounter = game.eventCounter;
-  const spot = { x: pos.x, y: Math.sign(pos.y) * mapBounds.y };
+  // Inside the pitch: near a corner a throw-in can now be given with the ball's centre past the end line
+  // (src/outLine.ts), and it's taken from the sideline, a corner's distance in — like a corner's spot.
+  const spot = { x: Math.max(-(mapBounds.x - 10), Math.min(mapBounds.x - 10, pos.x)), y: Math.sign(pos.y) * mapBounds.y };
   // THE case that prompted this: the ball is placed exactly where it crossed the line, so the
   // player who put it out is standing right there — only `forTeam` may kick it now.
   if (forTeam === 1 || forTeam === 2)

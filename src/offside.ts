@@ -31,6 +31,10 @@ export const handleLastTouch = async (game: Game, p: PlayerAugmented) => {
   }
   const ballPos = room.getBallPosition();
   if (!game.lastTouch || p.id !== game.lastTouch.byPlayer.id) {
+    // The other team had it: the ball is won now (the clock of a counterattack, see foulContext.ts).
+    if ((p.team === 1 || p.team === 2) && game.lastTouch && game.lastTouch.byPlayer.team !== p.team) {
+      game.possessionWon = { team: p.team, at: Date.now() };
+    }
     game.previousTouch = game.lastTouch;
     game.lastTouch = { byPlayer: p, x: ballPos.x, y: ballPos.y };
   }

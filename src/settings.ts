@@ -1,6 +1,9 @@
 import config from "../config";
 
 export const mapBounds = { x: 1150, y: 610 };
+// The pitch's corner as DRAWN: maps/rs5.hbs bg width x height (end line x=1150, sideline y=600). Near a corner,
+// the 135° line through this point decides corner vs throw-in (src/outLine.ts). MUST MATCH the map.
+export const pitchCorner = { x: 1150, y: 600 };
 export const goals = { y: 124 };
 export const setPieceFieldMargin = 30; // when a foul is claimed from outside the pitch (e.g. a keeper fouled inside their own goal), the free kick is placed this many units inside the nearest field edge — never behind the goal line, where a clearance would cross the line and count as a goal.
 export const box = { x: 840, y: 320 };
@@ -70,6 +73,23 @@ export const slideChargeThreshold = 22;
 // fires (higher = a longer dash). The decel that brakes the dash is separate, so this is the
 // main knob for dash DISTANCE — nudge it to lengthen/shorten the burst.
 export const slideSpeedMultiplier = 3.3;
+// The ball's curve (rotateBall) decays ×0.735 every this many ticks in play, counted from the kick. applyRotation starts
+// the count at curveKickPhase, so the first decay comes curveDecayTicks − curveKickPhase ticks after the kick: 4, the
+// average of the old schedule (the shared 7-tick batch, 1–7 ticks after the kick at random) — same curve on average,
+// now the same every time.
+export const curveDecayTicks = 7;
+export const curveKickPhase = 3;
+// How often the slowdown brake (src/slowdown.ts, −speed × slowdown) is recomputed from the player's current speed, in
+// ticks. One player-disc write per SLOWED player each time, nobody else.
+export const slowdownEveryTicks = 2;
+// A dash only fires at or above this speed. It launches the CURRENT velocity × slideSpeedMultiplier, so a player standing
+// still (holding X waiting for a pass) got nothing out of it and still paid the 17 s cooldown and the post-dash slowdown.
+// Below it a charged hold waits (checkAllX): nothing spent, and it fires as soon as he moves this fast with X still
+// down. ≈ a fifth of a run.
+export const slideMinSpeed = 0.5;
+// How long a dash (slide) lasts, ms: src/superpower.ts holds `sliding` this long, and a kick or touch inside this
+// window is a dash kick (index.ts inDash) — the rekick and the dash shot read it.
+export const slideDurationMs = 900;
 // Dash shot (applyDashShot in superpower.ts). On a real KICK (action button, from
 // onPlayerBallKick — never a mere dash-into-ball bump) while moving faster than a normal
 // run (only possible mid-dash), the EXCESS speed transfers to the ball, decomposed
@@ -85,6 +105,23 @@ export const dashShotEnabled = true; // feature flag — false = every kick beha
 export const dashShotBaseSpeed = 2.8;
 export const dashShotPowerFactor = 1.0; // shot-aligned excess → extra ball speed (tune live)
 export const dashShotSpinFactor = 2.5; // shot-perpendicular excess → extra curve power (tune live)
+// A dash kick sent AGAINST the dash (the ball goes back the way you came) loses its opposing excess × this: the
+// mirror of dashShotPowerFactor. Only inDash kicks, which the rekick lifts to at least a normal kick first. The
+// curve still pushes such a ball along (top spin), so at 1.0 a full dash away gives a shot weaker than a pass.
+export const dashShotAgainstFactor = 1.0;
+// Rekick (applyRekick in superpower.ts, the math in src/rekick.ts). The engine's kick only ADDS a fixed impulse
+// to the ball's velocity, so a ball struck back against its own motion loses what it brought. On every DASH kick,
+// and on the first kick after a corner take, the ball instead leaves along the kick line at the kick's speed plus
+// the incoming speed along that line: whole when it goes the kick's way; against the kick only what it brings
+// beyond the kick's own launch, less rekickOpposedTax of that (a slow ball coming at you leaves at a normal kick's
+// speed). Every other kick stays the engine's, so a short touch back still takes the pace off a pass.
+export const rekickEnabled = true; // feature flag — false = every kick behaves exactly as before
+export const rekickOpposedTax = 0.6; // share LOST of what a ball coming against the kick brings beyond the kick's own speed (tune live)
+// The corner rebound (first kick after a corner take, not in a dash) is gentler (cornerRekickVelocity): a ball coming
+// no faster than the kick launches (a normal kick: 6.92) gets plain engine physics; over the next rekickCornerRamp of
+// speed it blends into the full rekick, which is scaled by rekickCornerPower. Dash kicks don't use these.
+export const rekickCornerRamp = 2; // incoming speed span over which the corner rebound goes from engine to full rekick
+export const rekickCornerPower = 0.85; // the full corner rekick's speed × this (tune live)
 // How long the yellow-card 🟨 avatar stays on a booked player before reverting to no
 // avatar. The red 🟥 avatar is NOT timed (the player is sent off). Tunable — long enough to
 // register at the stoppage, short enough not to linger over the restart.
@@ -164,7 +201,12 @@ export const distMultMax = 5.5; // far + fast ⇒ base ≥ redThreshold ⇒ stra
 // = yellowThreshold, so a close max-speed foul is worth ≈ one yellow). Crossing yellowThreshold
 // books a yellow; crossing redThreshold books a red (2nd yellow). The meter is NOT reset by a
 // yellow — it keeps climbing, and only decays with time.
-export const yellowThreshold = 1.0;
+// 0.95 (was 1.0), to make the yellow a little more common. The red stays at 2.0. Where it shows is the commonest
+// foul, a full-force dash with the ball right there (0.45 each, jittered to 0.405–0.56): at 1.0 two of them close
+// together booked ~31% of the time, at 0.95 ~61%. Three always booked and still do. A single foul that books on its
+// own (the floors: last man, far hard dash, hard from behind) is a 🩼 injury and counts as a yellow by definition,
+// so its line moves with this one. The decay below is tied to it (still: just under a yellow drains over a match).
+export const yellowThreshold = 0.95;
 export const redThreshold = 2.0;
 export const foulPowerMin = 0.1; // a barely-fast on-ball foul adds very little
 // A full-force dash straight at an opponent ON the ball (distMult ≈ 1) is worth well under a
@@ -207,11 +249,34 @@ export const foulBehindSatDiameters = 1.5;
 // drains to 0 over a full match (regularTimeSec) of clean play. The SHOWN/pending card never
 // decays (a booking stands).
 export const foulAccumDecayPerSec = yellowThreshold / regularTimeSec;
-// Injury duration bands (seconds), interpolated by contact speed over [slideFoulMinSpeed,
-// maxSlideSpeed]. Mild 🩹 accompanies any non-red foul; severe ❌ only ever accompanies a
-// straight red (far + fast), so severe injuries land toward the top of their band.
-export const mildInjurySec = { min: 10, max: 22 };
-export const severeInjurySec = { min: 33, max: 59 };
+// INJURIES IN THREE LEVELS (src/injury.ts). The level comes from what the foul weighs on the card meter: under a
+// yellow 🩹; a yellow or more 🩼 (counts at least one yellow); from `ambulance.from` 🦽 (counts at least
+// `ambulance.weight`, so with anything already on the meter it's a red; a straight red — weight ≥ redThreshold — is
+// always 🦽). Each duration band (seconds) is drawn half by the contact speed and half by chance (injuryDurationMs).
+// `slow` is the slowdown strength per unit of contact power (foul.ts).
+// `kick` (src/injury.ts injuredKick): what an injured player's kick keeps of its push on the ball — the worse the
+// injury, the weaker the kick. And no powershot charges while injured (powershot.ts).
+export const injuryLevels = {
+  bandAid: { sec: { min: 8, max: 20 }, slow: 0.032, kick: 0.85 },
+  cross: { sec: { min: 20, max: 38 }, slow: 0.038, kick: 0.72 },
+  ambulance: { sec: { min: 33, max: 58 }, slow: 0.045, kick: 0.6, from: 1.5, fromFar: 1.8, weight: 1.8 },
+};
+// (src/foulContext.ts): 🦽 needs `from` in the fouler's own third and climbs to `fromFar` across the middle third
+// (flat from there on): far from his own goal a hard foul is a 🩼 unless it's really hard. What it counts toward
+// cards doesn't change (a 🩼 counts what it weighs). A straight red is still always 🦽.
+//
+// STOPPED A COUNTER (src/foulContext.ts): at least a yellow, whatever the speed — like the last man, it's about the
+// situation. All of: the victim's team won the ball within `counterWindowMs`; the victim runs at the fouler's goal
+// at `counterMinSpeed` or more; between the ball and that goal the attackers are at least as many as the defenders
+// (the fouler not counted); and the foul is outside the victim's attacking third (there the counter is over).
+export const counterWindowMs = 6000;
+export const counterMinSpeed = 1.2; // the victim's (or the ball's) speed toward the fouler's goal (a full run is ~2.8)
+// IN HIS OWN BOX GOING FOR THE BALL (the ball within freeKickBlockRadius and not behind the victim): the penalty is the
+// punishment, so the foul's base weight is scaled by this and the last-man floor stops at a yellow (no red for a
+// denied chance when he went for the ball). Every other floor still applies.
+export const ownBoxBallMult = 0.8;
+// The injured player trying to dash is told his injury and the time left at most this often (superpower.ts).
+export const injuryNoticeEveryMs = 6000;
 // Claiming a foul: hold the KICK button ~0.7s (foulClaimActivation ≈ +6 per ~116ms batch, i.e.
 // ~51/s → 36 ≈ 0.7s), and you must START the hold within foulClaimStartWindowMs of being fouled.
 // canCallFoulUntil (set in foul.ts) = now + start-window + hold, so finishing the hold by the
